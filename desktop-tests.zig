@@ -15,18 +15,16 @@ test "integration: Linux virtual files are read despite reporting size zero" {
     const stat = try panel.read(allocator, std.testing.io, "/proc/stat");
     defer allocator.free(stat);
     try expect(std.mem.startsWith(u8, stat, "cpu "));
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    var monitor = try panel.Monitor.init(arena.allocator(), std.testing.io);
+    var monitor = try panel.Monitor.init(allocator, std.testing.io);
     try expect(monitor.previous_cpu[0] + monitor.previous_cpu[2] + monitor.previous_cpu[3] > 0);
-    _ = try monitor.sample(arena.allocator(), std.testing.io);
+    (try monitor.sample(allocator, std.testing.io)).deinit(allocator);
     try expect(monitor.memory[0] > 0);
 }
 test "panel appends native battery state and omits absent batteries" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-    var out: panel.Update = .{ .items = &.{.{ .icon = "audio-volume-high-symbolic" }} };
+    const allocator = std.testing.allocator;
+    var out: panel.Update = .{ .items = &.{} };
+    defer out.deinit(allocator);
+    try panel.addAudio(allocator, &out, .{ .percent = 80 }, null);
     try panel.addBattery(allocator, &out, .{});
     try equal(@as(usize, 1), out.items.?.len);
     try panel.addBattery(allocator, &out, .{ .present = true, .percent = 80, .state = 2, .time_to_empty = 9000 });
@@ -36,10 +34,9 @@ test "panel appends native battery state and omits absent batteries" {
     try strings("2∶30", items[1].text);
 }
 test "usage renders remaining budget for both popup windows" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
+    const allocator = std.testing.allocator;
     const out = try usage.update(allocator, utc, .{ .name = "Claude", .windows = .{ .{ .used = 46 }, .{ .used = 7 } } }, "icon", 1000);
+    defer out.deinit(allocator);
     try strings("54%", out.items.?[0].text);
     try strings("icon", out.items.?[0].icon);
     try expect(std.mem.indexOf(u8, out.tooltip, "Claude allowance remaining") != null);
@@ -47,22 +44,23 @@ test "usage renders remaining budget for both popup windows" {
     try equal(@as(?f64, 54), out.windows[0].percent);
     try strings("", out.@"error");
     const missing = try usage.update(allocator, utc, .{ .name = "Claude", .windows = .{ null, .{ .used = 7 } } }, "", 1000);
+    defer missing.deinit(allocator);
     try strings("—", missing.items.?[0].text);
     try equal(@as(?f64, null), missing.windows[0].percent);
     try equal(@as(?f64, 93), missing.windows[1].percent);
     const none = try usage.update(allocator, utc, .{ .name = "Claude" }, "", 1000);
+    defer none.deinit(allocator);
     try strings("Claude usage is unavailable", none.@"error");
     try equal(@as(usize, 0), none.windows.len);
 }
 test "usage reset countdown handles missing invalid and past timestamps" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
+    const allocator = std.testing.allocator;
     for (
         [_]?i64{ 1000 + 2 * 86400 + 3 * 3600, 1000 + 2 * 3600 + 15 * 60, 900, null },
         [_][]const u8{ "Resets in 2d 3h", "Resets in 2h 15m", "Resets in now", "Resets: —" },
     ) |reset_at, want| {
         const out = try usage.update(allocator, utc, .{ .name = "Claude", .windows = .{ .{ .used = 0, .reset_at = reset_at }, null } }, "", 1000);
+        defer out.deinit(allocator);
         try strings(want, out.windows[0].reset);
     }
 }
@@ -95,9 +93,8 @@ test "integration: disk panel queries the root filesystem without commands" {
     var environ = try std.testing.environ.createMap(std.testing.allocator);
     defer environ.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const result = try panel.sample(arena.allocator(), std.testing.io, &environ, utc, "disk");
+    const result = try panel.sample(std.testing.allocator, std.testing.io, &environ, utc, "disk");
+    defer result.deinit(std.testing.allocator);
     const entry = result.items.?[0];
     const label = entry.text;
     try expect(!std.mem.eql(u8, label, "—/—"));
@@ -174,28 +171,29 @@ test {
 
 test "integration: monitor updates retain their sampled values across later samples" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
+    const alloc = std.testing.allocator;
     var monitor = try panel.Monitor.init(alloc, std.testing.io);
     const first = try monitor.sample(alloc, std.testing.io);
+    defer first.deinit(alloc);
     const original = first.monitors.?[0].values[0];
     monitor.cpu[0] = original + 1;
     const second = try monitor.sample(alloc, std.testing.io);
+    defer second.deinit(alloc);
     try equal(original, first.monitors.?[0].values[0]);
     try equal(original + 1, second.monitors.?[0].values[0]);
 }
 test "Claude maps five-hour and weekly utilization onto the shared windows" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
+    const allocator = std.testing.allocator;
     const windows = claude.parseUsage(allocator, "{\"five_hour\":{\"utilization\":46.0,\"resets_at\":\"1970-01-01T00:16:40+00:00\"},\"seven_day\":{\"utilization\":7,\"resets_at\":\"1970-01-03T03:16:40Z\"},\"seven_day_opus\":null}");
     const out = try usage.update(allocator, utc, .{ .name = "Claude", .windows = windows }, "", 1000);
+    defer out.deinit(allocator);
     try strings("54%", out.items.?[0].text);
     try expect(std.mem.indexOf(u8, out.tooltip, "Claude allowance remaining") != null);
     try strings("Resets in 2d 3h", out.windows[1].reset);
     const idle = claude.parseUsage(allocator, "{\"five_hour\":null,\"seven_day\":{\"utilization\":20}}");
-    try strings("100%", (try usage.update(allocator, utc, .{ .name = "Claude", .windows = idle }, "", 1000)).items.?[0].text);
+    const idle_out = try usage.update(allocator, utc, .{ .name = "Claude", .windows = idle }, "", 1000);
+    defer idle_out.deinit(allocator);
+    try strings("100%", idle_out.items.?[0].text);
     for ([_][]const u8{ "{}", "{\"five_hour\":null,\"seven_day\":null}", "{\"error\":{}}" }) |value| {
         const none = claude.parseUsage(allocator, value);
         try expect(none[0] == null and none[1] == null);
@@ -203,9 +201,7 @@ test "Claude maps five-hour and weekly utilization onto the shared windows" {
 }
 
 test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
+    const allocator = std.testing.allocator;
     const windows = antigravity.parseUsage(allocator,
         \\{"groups":[{"displayName":"Gemini","buckets":[
         \\  {"window":"18000s","remainingFraction":0.8,"resetTime":"1970-01-01T00:16:40Z"},
@@ -215,6 +211,7 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
         \\  {"window":"604800s","remainingFraction":0.1,"disabled":true}]}]}
     );
     const out = try usage.update(allocator, utc, .{ .name = "Antigravity", .windows = windows }, "", 1000);
+    defer out.deinit(allocator);
     try strings("80%", out.items.?[0].text);
     try expect(std.mem.indexOf(u8, out.tooltip, "Antigravity allowance remaining") != null);
     try strings("Resets in 2d 3h", out.windows[1].reset);

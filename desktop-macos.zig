@@ -142,10 +142,8 @@ const Widget = struct {
 
 const Mailbox = struct {
     mutex: std.Io.Mutex = .init,
-    replies: [usage_kinds.len]?Reply = @splat(null),
+    replies: [usage_kinds.len]?data.Update = @splat(null),
     refresh: std.atomic.Value(bool) = .init(false),
-
-    const Reply = struct { arena: std.heap.ArenaAllocator, update: data.Update };
 };
 
 const App = struct {
@@ -178,25 +176,25 @@ const App = struct {
                 }
             }
         }
-        var arena: std.heap.ArenaAllocator = .init(self.allocator);
-        defer arena.deinit();
-        if (self.monitor.sample(arena.allocator(), self.io)) |update| {
+        if (self.monitor.sample(self.allocator, self.io)) |update| {
+            defer update.deinit(self.allocator);
             self.widget(.monitors).apply(self.allocator, update);
         } else |err| std.log.warn("monitors: {s}", .{@errorName(err)});
         if (self.disk_ticks == 0) {
-            if (data.sample(arena.allocator(), self.io, self.environ, &self.zone, "disk")) |update| {
+            if (data.sample(self.allocator, self.io, self.environ, &self.zone, "disk")) |update| {
+                defer update.deinit(self.allocator);
                 self.widget(.disk).apply(self.allocator, update);
             } else |_| {}
         }
         self.disk_ticks = (self.disk_ticks + 1) % 30;
         self.mailbox.mutex.lockUncancelable(self.io);
-        var replies = self.mailbox.replies;
+        const replies = self.mailbox.replies;
         self.mailbox.replies = @splat(null);
         self.mailbox.mutex.unlock(self.io);
-        for (&replies, usage_kinds) |*reply, kind| if (reply.*) |*value| {
+        for (replies, usage_kinds) |reply, kind| if (reply) |update| {
             const w = self.widget(kind);
-            w.apply(self.allocator, value.update);
-            value.arena.deinit();
+            w.apply(self.allocator, update);
+            update.deinit(self.allocator);
             if (w.popup) |*popup| if (popup.open) self.paintPopup(w, popup);
         };
         for (&self.widgets) |*w| if (w.dirty) self.render(w);
@@ -352,15 +350,13 @@ const App = struct {
     fn fetchUsage(self: *App) void {
         while (true) {
             for (usage_kinds, 0..) |kind, i| {
-                var arena: std.heap.ArenaAllocator = .init(self.allocator);
-                const update = data.sample(arena.allocator(), self.io, self.environ, &self.zone, @tagName(kind)) catch |err| {
+                const update = data.sample(self.allocator, self.io, self.environ, &self.zone, @tagName(kind)) catch |err| {
                     std.log.warn("{t} usage: {s}", .{ kind, @errorName(err) });
-                    arena.deinit();
                     continue;
                 };
                 self.mailbox.mutex.lockUncancelable(self.io);
-                if (self.mailbox.replies[i]) |*old| old.arena.deinit();
-                self.mailbox.replies[i] = .{ .arena = arena, .update = update };
+                if (self.mailbox.replies[i]) |old| old.deinit(self.allocator);
+                self.mailbox.replies[i] = update;
                 self.mailbox.mutex.unlock(self.io);
             }
             var waited: u32 = 0;

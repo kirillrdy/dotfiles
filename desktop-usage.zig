@@ -16,11 +16,15 @@ const FetchOptions = struct {
 };
 
 pub fn fetch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, options: FetchOptions) !FetchResponse {
-    var proxy_arena = std.heap.ArenaAllocator.init(allocator);
-    defer proxy_arena.deinit();
     var client = std.http.Client{ .allocator = allocator, .io = io };
     defer client.deinit();
-    try client.initDefaultProxies(proxy_arena.allocator(), environ);
+    // The client never frees the proxies it is given.
+    defer for ([_]?*std.http.Client.Proxy{ client.http_proxy, client.https_proxy }) |entry| if (entry) |proxy| {
+        if (proxy.authorization) |authorization| allocator.free(authorization);
+        allocator.free(proxy.host.bytes);
+        allocator.destroy(proxy);
+    };
+    try client.initDefaultProxies(allocator, environ);
     const uri = try std.Uri.parse(options.url);
     var req = try client.request(if (options.body == null) .GET else .POST, uri, .{
         .redirect_behavior = .unhandled,
@@ -47,17 +51,20 @@ pub fn fetch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proce
 }
 
 pub const Window = struct { used: f64, reset_at: ?i64 = null };
+/// Borrows nothing: `error` is always a string literal.
 const Report = struct {
     name: []const u8,
     windows: [2]?Window = .{ null, null },
     @"error": []const u8 = "",
+    /// Set when the usage service answered with an unexpected HTTP status.
+    http_status: ?u16 = null,
 };
 
-fn statusError(allocator: std.mem.Allocator, name: []const u8, status: std.http.Status, relogin: []const u8) !?Report {
+fn statusError(name: []const u8, status: std.http.Status, relogin: []const u8) ?Report {
     const code = @backingInt(status);
     if (code == 200) return null;
     if (code == 401 or code == 403) return .{ .name = name, .@"error" = relogin };
-    return .{ .name = name, .@"error" = try std.fmt.allocPrint(allocator, "{s} usage service returned HTTP {d}", .{ name, code }) };
+    return .{ .name = name, .http_status = code };
 }
 
 fn bearerHeader(allocator: std.mem.Allocator, token: []const u8) !std.http.Header {
@@ -73,8 +80,8 @@ const Timestamp = struct {
         return .{ .unix = datetime.parseTimestamp(text) };
     }
 };
-fn parse(comptime T: type, allocator: std.mem.Allocator, text: []const u8) !T {
-    return std.json.parseFromSliceLeaky(T, allocator, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+fn parse(comptime T: type, allocator: std.mem.Allocator, text: []const u8) !std.json.Parsed(T) {
+    return std.json.parseFromSlice(T, allocator, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
 }
 fn localTime(allocator: std.mem.Allocator, zone: *const Zone, unix_time: i64, comptime format: [:0]const u8) ![]const u8 {
     const value = try @import("desktop-datetime.zig").DateTime.fromUnix(zone, unix_time);
@@ -90,53 +97,73 @@ pub fn pace(reset_at: ?i64, now: i64, period: i64) ?f64 {
     return std.math.clamp(left / @as(f64, @floatFromInt(period)) * 100, 0, 100);
 }
 
+/// The result owns all its strings; release it with `Update.deinit`.
 pub fn update(allocator: std.mem.Allocator, zone: *const Zone, report: Report, icon: []const u8, now: i64) !panel.Update {
     const items = try allocator.alloc(panel.Item, 1);
-    items[0] = .{ .icon = icon, .text = "—" };
-    if (report.@"error".len != 0 or (report.windows[0] == null and report.windows[1] == null)) {
-        const message = if (report.@"error".len != 0) report.@"error" else try std.fmt.allocPrint(allocator, "{s} usage is unavailable", .{report.name});
-        return .{ .items = items, .tooltip = message, .@"error" = message };
+    items[0] = .{};
+    var result: panel.Update = .{ .items = items };
+    errdefer result.deinit(allocator);
+    items[0].icon = try allocator.dupe(u8, icon);
+    if (report.@"error".len != 0 or report.http_status != null or (report.windows[0] == null and report.windows[1] == null)) {
+        items[0].text = try allocator.dupe(u8, "—");
+        result.tooltip = if (report.@"error".len != 0)
+            try allocator.dupe(u8, report.@"error")
+        else if (report.http_status) |code|
+            try std.fmt.allocPrint(allocator, "{s} usage service returned HTTP {d}", .{ report.name, code })
+        else
+            try std.fmt.allocPrint(allocator, "{s} usage is unavailable", .{report.name});
+        result.@"error" = try allocator.dupe(u8, result.tooltip);
+        return result;
     }
     const windows = try allocator.alloc(panel.Window, 2);
-    var tooltip = std.array_list.Managed(u8).init(allocator);
-    try tooltip.appendSlice(try std.fmt.allocPrint(allocator, "{s} allowance remaining", .{report.name}));
+    @memset(windows, .{});
+    result.windows = windows;
+    var tooltip: std.ArrayList(u8) = .empty;
+    defer tooltip.deinit(allocator);
+    try tooltip.print(allocator, "{s} allowance remaining", .{report.name});
     for (report.windows, [_][]const u8{ "5h", "7d" }, windows, 0..) |source, label, *window, i| {
-        const w = source orelse {
-            window.* = .{};
-            continue;
-        };
+        const w = source orelse continue;
         const left = 100 - std.math.clamp(w.used, 0, 100);
         const expected = pace(w.reset_at, now, periods[i]);
-        var reset_text: []const u8 = "Resets: —";
+        window.* = .{ .percent = left, .pace = expected };
         if (w.reset_at) |reset| {
             const m: u64 = @intCast(@max(0, @divFloor(reset - now, 60)));
-            reset_text = if (m >= 1440)
+            window.reset = if (m >= 1440)
                 try std.fmt.allocPrint(allocator, "Resets in {d}d {d}h", .{ m / 1440, m / 60 % 24 })
             else if (m >= 60)
                 try std.fmt.allocPrint(allocator, "Resets in {d}h {d}m", .{ m / 60, m % 60 })
             else if (m > 0)
                 try std.fmt.allocPrint(allocator, "Resets in {d}m", .{m})
             else
-                "Resets in now";
-        }
-        window.* = .{ .percent = left, .reset = reset_text, .pace = expected };
+                try allocator.dupe(u8, "Resets in now");
+        } else window.reset = try allocator.dupe(u8, "Resets: —");
         if (i == 0) items[0].text = try std.fmt.allocPrint(allocator, "{d:.0}%", .{left});
-        try tooltip.appendSlice(try std.fmt.allocPrint(allocator, "\n{s}: {d:.0}% remaining", .{ label, left }));
-        if (w.reset_at) |reset| try tooltip.appendSlice(localTime(allocator, zone, reset, ", resets %a %H:%M") catch "");
+        try tooltip.print(allocator, "\n{s}: {d:.0}% remaining", .{ label, left });
+        if (w.reset_at) |reset| if (localTime(allocator, zone, reset, ", resets %a %H:%M")) |text| {
+            defer allocator.free(text);
+            try tooltip.appendSlice(allocator, text);
+        } else |_| {};
         if (expected) |target| {
             const difference = left - target;
-            try tooltip.appendSlice(if (@round(difference) == 0) "\n    on pace" else try std.fmt.allocPrint(allocator, "\n    {d:.0} points {s} pace", .{ @abs(difference), if (difference > 0) "ahead of" else "behind" }));
+            if (@round(difference) == 0)
+                try tooltip.appendSlice(allocator, "\n    on pace")
+            else
+                try tooltip.print(allocator, "\n    {d:.0} points {s} pace", .{ @abs(difference), if (difference > 0) "ahead of" else "behind" });
         }
     }
-    const checked = try localTime(allocator, zone, now, "Checked: %H:%M:%S");
-    return .{ .items = items, .tooltip = try tooltip.toOwnedSlice(), .windows = windows, .checked = checked };
+    if (items[0].text.len == 0) items[0].text = try allocator.dupe(u8, "—");
+    result.checked = try localTime(allocator, zone, now, "Checked: %H:%M:%S");
+    result.tooltip = try tooltip.toOwnedSlice(allocator);
+    return result;
 }
 
 pub const claude = struct {
     pub fn parseUsage(allocator: std.mem.Allocator, body: []const u8) [2]?Window {
         const Usage = struct { utilization: ?f64 = null, resets_at: Timestamp = .{} };
         const Limit = ?Usage;
-        const data = parse(struct { five_hour: Limit = null, seven_day: Limit = null }, allocator, body) catch return .{ null, null };
+        const parsed = parse(struct { five_hour: Limit = null, seven_day: Limit = null }, allocator, body) catch return .{ null, null };
+        defer parsed.deinit();
+        const data = parsed.value;
         if (data.five_hour == null and data.seven_day == null) return .{ null, null };
         var windows: [2]?Window = undefined;
         for (&windows, [_]Limit{ data.five_hour, data.seven_day }) |*window, limit| {
@@ -152,8 +179,11 @@ pub const claude = struct {
 
     fn fetchClaude(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Report {
         const now = std.Io.Clock.real.now(io).toSeconds();
-        const dir = environ.get("CLAUDE_CONFIG_DIR") orelse try std.fmt.allocPrint(allocator, "{s}/.claude", .{environ.get("HOME") orelse return error.NoHome});
-        const path = try std.fmt.allocPrint(allocator, "{s}/.credentials.json", .{dir});
+        const path = if (environ.get("CLAUDE_CONFIG_DIR")) |dir|
+            try std.fmt.allocPrint(allocator, "{s}/.credentials.json", .{dir})
+        else
+            try std.fmt.allocPrint(allocator, "{s}/.claude/.credentials.json", .{environ.get("HOME") orelse return error.NoHome});
+        defer allocator.free(path);
         var raw: []const u8 = undefined;
         if (std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(4 * 1024 * 1024))) |bytes| {
             raw = bytes;
@@ -170,14 +200,19 @@ pub const claude = struct {
             }
             raw = result.stdout;
         } else return .{ .name = "Claude", .@"error" = "Sign in with claude to see account usage" };
-        const oauth = (try parse(struct { claudeAiOauth: struct { accessToken: []const u8 = "", expiresAt: ?f64 = null } = .{} }, allocator, raw)).claudeAiOauth;
+        defer allocator.free(raw);
+        const credentials = try parse(struct { claudeAiOauth: struct { accessToken: []const u8 = "", expiresAt: ?f64 = null } = .{} }, allocator, raw);
+        defer credentials.deinit();
+        const oauth = credentials.value.claudeAiOauth;
         const token = oauth.accessToken;
         if (token.len == 0) return .{ .name = "Claude", .@"error" = "Sign in with claude to see account usage" };
         if (oauth.expiresAt) |expires| {
             if (expires / 1000 < @as(f64, @floatFromInt(now))) return .{ .name = "Claude", .@"error" = "Claude login expired; run claude to refresh it" };
         }
+        const authorization = try bearerHeader(allocator, token);
+        defer allocator.free(authorization.value);
         const headers = [_]std.http.Header{
-            try bearerHeader(allocator, token),
+            authorization,
             .{ .name = "anthropic-beta", .value = "oauth-2025-04-20" },
         };
         const response = try fetch(allocator, io, environ, .{
@@ -186,7 +221,7 @@ pub const claude = struct {
             .user_agent = "claude-code",
         });
         defer allocator.free(response.body);
-        if (try statusError(allocator, "Claude", response.status, "Claude login needs refreshing; run claude")) |report| return report;
+        if (statusError("Claude", response.status, "Claude login needs refreshing; run claude")) |report| return report;
         return .{ .name = "Claude", .windows = parseUsage(allocator, response.body) };
     }
 };
@@ -242,7 +277,9 @@ pub const antigravity = struct {
     pub fn parseUsage(allocator: std.mem.Allocator, body: []const u8) [2]?Window {
         var windows: [2]?Window = .{ null, null };
         var unknown: [2]?Window = .{ null, null };
-        const data = parse(struct { buckets: []const Bucket = &.{}, groups: []const Group = &.{} }, allocator, body) catch return windows;
+        const parsed = parse(struct { buckets: []const Bucket = &.{}, groups: []const Group = &.{} }, allocator, body) catch return windows;
+        defer parsed.deinit();
+        const data = parsed.value;
         // Top-level buckets belong to no group; then each group's own.
         for (0..data.groups.len + 1) |g| {
             const group: Group = if (g == 0) .{ .buckets = data.buckets } else data.groups[g - 1];
@@ -304,6 +341,7 @@ pub const antigravity = struct {
             if (found[0].len == 0) return if (found[1].len > 0) error.Locked else error.NoToken;
             break :blk try allocator.dupe(u8, found[0][0].value);
         };
+        defer allocator.free(item);
         const session = blk: {
             const reply = try call(bus, root, "org.freedesktop.Secret.Service", "OpenSession", .{ "plain", dbus.Value{ .string = "" } });
             defer reply.deinit();
@@ -311,6 +349,7 @@ pub const antigravity = struct {
             defer dbus.free(reply.message().allocator, opened);
             break :blk try allocator.dupe(u8, opened[1].value);
         };
+        defer allocator.free(session);
         defer if (call(bus, session, "org.freedesktop.Secret.Session", "Close", .{})) |reply| reply.deinit() else |_| {};
         const reply = try call(bus, item, "org.freedesktop.Secret.Item", "GetSecret", .{dbus.ObjectPath{ .value = session }});
         defer reply.deinit();
@@ -320,16 +359,11 @@ pub const antigravity = struct {
     }
 
     pub fn read(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Report {
-        var arena = std.heap.ArenaAllocator.init(allocator);
-        defer arena.deinit();
-        const report: Report = fetchAntigravity(arena.allocator(), io, environ) catch |err| switch (err) {
+        return fetchAntigravity(allocator, io, environ) catch |err| switch (err) {
             error.NoToken => .{ .name = name, .@"error" = "Sign in with agy to see account usage" },
             error.Locked => .{ .name = name, .@"error" = "Unlock the keyring to see Antigravity usage" },
             else => .{ .name = name, .@"error" = "Antigravity usage is unavailable; check login and network" },
         };
-        var copy = report;
-        copy.@"error" = allocator.dupe(u8, report.@"error") catch "Antigravity usage is unavailable";
-        return copy;
     }
 
     fn fetchAntigravity(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Report {
@@ -337,36 +371,49 @@ pub const antigravity = struct {
         const home_path = environ.get("HOME") orelse return error.NoHome;
         const home = try std.Io.Dir.cwd().openDir(io, home_path, .{});
         defer home.close(io);
-        var text = try secret(allocator, io, environ);
+        const stored = try secret(allocator, io, environ);
+        defer allocator.free(stored);
         const prefix = "go-keyring-base64:";
-        if (std.mem.startsWith(u8, text, prefix)) {
-            const encoded = text[prefix.len..];
-            const decoded = try allocator.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(encoded));
-            try std.base64.standard.Decoder.decode(decoded, encoded);
-            text = decoded;
-        }
-        var token: []const u8 = undefined;
+        const decoded: ?[]u8 = if (std.mem.startsWith(u8, stored, prefix)) blk: {
+            const encoded = stored[prefix.len..];
+            const bytes = try allocator.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(encoded));
+            errdefer allocator.free(bytes);
+            try std.base64.standard.Decoder.decode(bytes, encoded);
+            break :blk bytes;
+        } else null;
+        defer if (decoded) |bytes| allocator.free(bytes);
+        const text = decoded orelse stored;
         const Credentials = struct { access_token: []const u8 = "", accessToken: []const u8 = "", expiry: Timestamp = .{} };
-        if (parse(struct { token: ?Credentials = null }, allocator, text)) |parsed| {
-            const credentials = parsed.token orelse try parse(Credentials, allocator, text);
+        const wrapped = parse(struct { token: ?Credentials = null }, allocator, text) catch null;
+        defer if (wrapped) |parsed| parsed.deinit();
+        const flat: ?std.json.Parsed(Credentials) = if (wrapped != null and wrapped.?.value.token == null) try parse(Credentials, allocator, text) else null;
+        defer if (flat) |parsed| parsed.deinit();
+        var token = std.mem.trim(u8, text, " \n\r\t");
+        if (wrapped) |parsed| {
+            const credentials = parsed.value.token orelse flat.?.value;
             token = if (credentials.access_token.len > 0) credentials.access_token else credentials.accessToken;
             if (token.len == 0) return error.NoToken;
             if (credentials.expiry.unix) |expiry| if (expiry <= now) return .{ .name = name, .@"error" = "Antigravity login expired; run agy to refresh it" };
-        } else |_| token = std.mem.trim(u8, text, " \n\r\t");
-        const project = std.mem.trim(u8, home.readFileAlloc(io, agy_dir ++ "/cache/default_project_id.txt", allocator, .limited(4 * 1024 * 1024)) catch "", " \n\r\t");
-        const body = if (project.len > 0 and std.mem.indexOfAny(u8, project, "\"\\") == null) try std.fmt.allocPrint(allocator, "{{\"project\":\"{s}\"}}", .{project}) else "{}";
+        }
+        const project_file = home.readFileAlloc(io, agy_dir ++ "/cache/default_project_id.txt", allocator, .limited(4 * 1024 * 1024)) catch null;
+        defer if (project_file) |bytes| allocator.free(bytes);
+        const project = std.mem.trim(u8, project_file orelse "", " \n\r\t");
+        const body = if (project.len > 0 and std.mem.indexOfAny(u8, project, "\"\\") == null) try std.fmt.allocPrint(allocator, "{{\"project\":\"{s}\"}}", .{project}) else null;
+        defer if (body) |bytes| allocator.free(bytes);
+        const authorization = try bearerHeader(allocator, token);
+        defer allocator.free(authorization.value);
         const headers = [_]std.http.Header{
-            try bearerHeader(allocator, token),
+            authorization,
             .{ .name = "Content-Type", .value = "application/json" },
         };
         const response = try fetch(allocator, io, environ, .{
             .url = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
             .headers = &headers,
-            .body = body,
+            .body = body orelse "{}",
             .user_agent = "antigravity/hub/3.0.0 linux/amd64",
         });
         defer allocator.free(response.body);
-        if (try statusError(allocator, name, response.status, "Antigravity login needs refreshing; run agy")) |report| return report;
+        if (statusError(name, response.status, "Antigravity login needs refreshing; run agy")) |report| return report;
         const windows = parseUsage(allocator, response.body);
         if (windows[0] == null and windows[1] == null) return .{ .name = name, .@"error" = "Antigravity did not report a Gemini quota" };
         return .{ .name = name, .windows = windows };
@@ -379,12 +426,11 @@ test "pace marks the remaining share expected from even usage until the reset" {
     try std.testing.expectEqual(@as(?f64, null), pace(null, now, periods[0]));
     try std.testing.expectEqual(@as(f64, 0), pace(now - 60, now, periods[1]).?);
     try std.testing.expectEqual(@as(f64, 100), pace(now + 8 * 86400, now, periods[1]).?);
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const result = try update(arena.allocator(), &Zone.utc, .{ .name = "Claude", .windows = .{
+    const result = try update(std.testing.allocator, &Zone.utc, .{ .name = "Claude", .windows = .{
         .{ .used = 46, .reset_at = now + 2 * 3600 + 15 * 60 },
         .{ .used = 7, .reset_at = now + 4 * 86400 + 8 * 3600 },
     } }, "icon", now);
+    defer result.deinit(std.testing.allocator);
     try std.testing.expectApproxEqAbs(@as(f64, 45), result.windows[0].pace.?, 1e-9);
     try std.testing.expect(std.mem.indexOf(u8, result.tooltip, "9 points ahead of pace") != null);
 }

@@ -233,7 +233,7 @@ pub fn setUsage(allocator: std.mem.Allocator, usage: *native.Usage, content: pan
         usage.percent[i].set(allocator, label);
         usage.values[i] = percent orelse 0;
         usage.pace[i] = if (percent != null) window.pace else null;
-        usage.reset[i].set(allocator, window.reset);
+        usage.reset[i].set(allocator, if (window.reset.len != 0) window.reset else "Resets: —");
     }
     usage.checked.set(allocator, if (content.checked.len != 0) content.checked else "Checked: —");
     usage.error_label.set(allocator, content.@"error");

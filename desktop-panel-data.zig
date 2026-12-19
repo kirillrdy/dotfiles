@@ -1,4 +1,5 @@
-//! Typed panel updates. Each worker result owns a bounded arena.
+//! Typed panel updates. An `Update` owns every string and slice it holds,
+//! except `Graph.colors`, which point at static palettes; `deinit` frees them.
 const std = @import("std");
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
@@ -19,14 +20,37 @@ pub const Graph = struct {
     tooltip: []const u8 = "",
     maximum: f64 = 0,
 };
-pub const Window = struct { percent: ?f64 = null, reset: []const u8 = "Resets: —", pace: ?f64 = null };
+pub const Window = struct { percent: ?f64 = null, reset: []const u8 = "", pace: ?f64 = null };
 pub const Update = struct {
     items: ?[]const Item = null,
     monitors: ?[]const Graph = null,
     windows: []const Window = &.{},
     tooltip: []const u8 = "",
-    checked: []const u8 = "Checked: —",
+    checked: []const u8 = "",
     @"error": []const u8 = "",
+
+    pub fn deinit(self: Update, allocator: std.mem.Allocator) void {
+        if (self.items) |items| {
+            for (items) |item| {
+                allocator.free(item.icon);
+                allocator.free(item.text);
+                allocator.free(item.tooltip);
+            }
+            allocator.free(items);
+        }
+        if (self.monitors) |graphs| {
+            for (graphs) |graph| {
+                allocator.free(graph.values);
+                allocator.free(graph.tooltip);
+            }
+            allocator.free(graphs);
+        }
+        for (self.windows) |window| allocator.free(window.reset);
+        allocator.free(self.windows);
+        allocator.free(self.tooltip);
+        allocator.free(self.checked);
+        allocator.free(self.@"error");
+    }
 };
 const cpu_colors = [_]u32{ 0x0072b3, 0x0092e6, 0x00a3ff, 0x002f3d, 0x001d26 };
 const memory_colors = [_]u32{ 0x00b35b, 0x00ff82, 0xaaf5d0 };
@@ -59,6 +83,7 @@ fn readCpu(allocator: std.mem.Allocator, io: std.Io) ![8]u64 {
         return .{ ticks.user, ticks.nice, ticks.system, ticks.idle, 0, 0, 0, 0 };
     }
     const contents = try read(allocator, io, "/proc/stat");
+    defer allocator.free(contents);
     var words = std.mem.tokenizeAny(u8, contents[0 .. std.mem.indexOfScalar(u8, contents, '\n') orelse contents.len], " \t");
     _ = words.next();
     var result = @as([8]u64, @splat(0));
@@ -71,10 +96,14 @@ pub fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]const
 fn networkCounters(allocator: std.mem.Allocator, io: std.Io) ![2]u64 {
     if (darwin) return macos.networkBytes(allocator) orelse error.NetworkUnavailable;
     var result = @as([2]u64, @splat(0));
-    var lines = std.mem.splitScalar(u8, try read(allocator, io, "/proc/net/dev"), '\n');
+    const contents = try read(allocator, io, "/proc/net/dev");
+    defer allocator.free(contents);
+    var lines = std.mem.splitScalar(u8, contents, '\n');
     while (lines.next()) |line| {
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
-        std.Io.Dir.cwd().access(io, try std.fmt.allocPrint(allocator, "/sys/class/net/{s}/device", .{std.mem.trim(u8, line[0..colon], " \n\r\t")}), .{}) catch continue;
+        const device = try std.fmt.allocPrint(allocator, "/sys/class/net/{s}/device", .{std.mem.trim(u8, line[0..colon], " \n\r\t")});
+        defer allocator.free(device);
+        std.Io.Dir.cwd().access(io, device, .{}) catch continue;
         var words = std.mem.tokenizeAny(u8, line[colon + 1 ..], " \t");
         var i: usize = 0;
         while (words.next()) |word| : (i += 1) {
@@ -124,6 +153,7 @@ pub const Monitor = struct {
                 self.memory = memoryShares(bytes.total, .{ bytes.used, 0, bytes.cache });
             } else {
                 const contents = try read(allocator, io, "/proc/meminfo");
+                defer allocator.free(contents);
                 const total = @max(1, integerField(contents, "MemTotal"));
                 const cache = (integerField(contents, "Cached") + integerField(contents, "SReclaimable")) -| integerField(contents, "Shmem");
                 const buffers = integerField(contents, "Buffers");
@@ -144,45 +174,67 @@ pub const Monitor = struct {
         }
         const percent = @round(self.cpu[0] + self.cpu[1] + self.cpu[2] + self.cpu[3] + self.cpu[4]);
         const graphs = try allocator.alloc(Graph, 3);
-        graphs[0] = .{ .values = try allocator.dupe(f64, &self.cpu), .colors = &cpu_colors, .sequence = @intCast(self.sequences[0]), .tooltip = try std.fmt.allocPrint(allocator, "CPU: {d:.0}%", .{percent}), .maximum = 100 };
-        graphs[1] = .{ .values = try allocator.dupe(f64, &self.memory), .colors = &memory_colors, .sequence = @intCast(self.sequences[1]), .tooltip = try std.fmt.allocPrint(allocator, "Memory: {d:.0}% programs, {d:.0}% buffers, {d:.0}% cache", .{ self.memory[0], self.memory[1], self.memory[2] }), .maximum = 100 };
-        graphs[2] = .{ .values = try allocator.dupe(f64, &.{ self.down, 0, self.up, 0, 0 }), .colors = &network_colors, .sequence = @intCast(self.sequences[2]), .tooltip = try std.fmt.allocPrint(allocator, "Download: {d:.1} KiB/s\nUpload: {d:.1} KiB/s", .{ self.down / 1024, self.up / 1024 }) };
-        return .{ .monitors = graphs };
+        graphs[0] = .{ .values = &.{}, .colors = &cpu_colors, .sequence = @intCast(self.sequences[0]), .maximum = 100 };
+        graphs[1] = .{ .values = &.{}, .colors = &memory_colors, .sequence = @intCast(self.sequences[1]), .maximum = 100 };
+        graphs[2] = .{ .values = &.{}, .colors = &network_colors, .sequence = @intCast(self.sequences[2]) };
+        const result: Update = .{ .monitors = graphs };
+        errdefer result.deinit(allocator);
+        graphs[0].values = try allocator.dupe(f64, &self.cpu);
+        graphs[0].tooltip = try std.fmt.allocPrint(allocator, "CPU: {d:.0}%", .{percent});
+        graphs[1].values = try allocator.dupe(f64, &self.memory);
+        graphs[1].tooltip = try std.fmt.allocPrint(allocator, "Memory: {d:.0}% programs, {d:.0}% buffers, {d:.0}% cache", .{ self.memory[0], self.memory[1], self.memory[2] });
+        graphs[2].values = try allocator.dupe(f64, &.{ self.down, 0, self.up, 0, 0 });
+        graphs[2].tooltip = try std.fmt.allocPrint(allocator, "Download: {d:.1} KiB/s\nUpload: {d:.1} KiB/s", .{ self.down / 1024, self.up / 1024 });
+        return result;
     }
 };
-fn append(allocator: std.mem.Allocator, out: *Update, value: Item) !void {
-    const old = out.items orelse return;
+/// Adds an empty item that `out` owns, so a failure while filling it is freed with `out`.
+fn append(allocator: std.mem.Allocator, out: *Update) !?*Item {
+    const old = out.items orelse return null;
     const items = try allocator.alloc(Item, old.len + 1);
     @memcpy(items[0..old.len], old);
-    items[old.len] = value;
+    items[old.len] = .{};
+    allocator.free(old);
     out.items = items;
+    return &items[old.len];
 }
 pub fn addNetwork(allocator: std.mem.Allocator, out: *Update, state: *const network.State) !void {
     const info = state.indicator();
-    try append(allocator, out, .{ .icon = info.icon, .tooltip = info.title });
+    const item = try append(allocator, out) orelse return;
+    item.icon = try allocator.dupe(u8, info.icon);
+    item.tooltip = try allocator.dupe(u8, info.title);
 }
 pub fn addBattery(allocator: std.mem.Allocator, out: *Update, state: battery.State) !void {
     if (!state.visible()) return;
     var icon_buffer: [100]u8 = undefined;
     var time_buffer: [80]u8 = undefined;
-    try append(allocator, out, .{ .icon = try allocator.dupe(u8, try state.icon(&icon_buffer)), .text = try allocator.dupe(u8, try state.duration(&time_buffer)), .tooltip = try std.fmt.allocPrint(allocator, "Battery: {d:.0}% · {s} · Quick Settings", .{ state.percent, state.description() }) });
+    const icon = try state.icon(&icon_buffer);
+    const duration = try state.duration(&time_buffer);
+    const item = try append(allocator, out) orelse return;
+    item.icon = try allocator.dupe(u8, icon);
+    item.text = try allocator.dupe(u8, duration);
+    item.tooltip = try std.fmt.allocPrint(allocator, "Battery: {d:.0}% · {s} · Quick Settings", .{ state.percent, state.description() });
 }
 pub fn addAudio(allocator: std.mem.Allocator, out: *Update, output: ?audio.State, input: ?audio.State) !void {
     if (output) |state| {
         const level = if (state.muted or state.percent == 0) "muted" else if (state.percent >= 66) "high" else if (state.percent >= 33) "medium" else "low";
-        try append(allocator, out, .{ .icon = try std.fmt.allocPrint(allocator, "audio-volume-{s}-symbolic", .{level}), .tooltip = try std.fmt.allocPrint(allocator, "Volume: {d:.0}%", .{state.percent}) });
+        const item = try append(allocator, out) orelse return;
+        item.icon = try std.fmt.allocPrint(allocator, "audio-volume-{s}-symbolic", .{level});
+        item.tooltip = try std.fmt.allocPrint(allocator, "Volume: {d:.0}%", .{state.percent});
     }
     if (input) |state| if (state.muted) {
-        try append(allocator, out, .{ .icon = "microphone-sensitivity-muted-symbolic", .tooltip = "Microphone muted" });
+        const item = try append(allocator, out) orelse return;
+        item.icon = try allocator.dupe(u8, "microphone-sensitivity-muted-symbolic");
+        item.tooltip = try allocator.dupe(u8, "Microphone muted");
     };
 }
-fn diskSize(allocator: std.mem.Allocator, bytes: u128) ![]const u8 {
+fn diskSize(buffer: []u8, bytes: u128) ![]const u8 {
     var size: f64 = @floatFromInt(bytes);
     const units = "BKMGTPEZY";
     var unit: usize = 0;
     while (size >= 1024 and unit + 1 < units.len) : (unit += 1) size /= 1024;
-    if (unit > 0 and size < 10) return std.fmt.allocPrint(allocator, "{d:.1}{c}", .{ @ceil(size * 10) / 10, units[unit] });
-    return std.fmt.allocPrint(allocator, "{d:.0}{c}", .{ @ceil(size), units[unit] });
+    if (unit > 0 and size < 10) return std.fmt.bufPrint(buffer, "{d:.1}{c}", .{ @ceil(size * 10) / 10, units[unit] });
+    return std.fmt.bufPrint(buffer, "{d:.0}{c}", .{ @ceil(size), units[unit] });
 }
 
 pub const Statfs = extern struct {
@@ -211,6 +263,9 @@ pub fn usageIcon(kind: []const u8) []const u8 {
 pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, zone: *const @import("desktop-datetime.zig").Zone, kind: []const u8) !Update {
     if (std.mem.eql(u8, kind, "disk")) {
         const items = try allocator.alloc(Item, 1);
+        items[0] = .{};
+        const result: Update = .{ .items = items };
+        errdefer result.deinit(allocator);
         var stats: Statfs = undefined;
         const queried = if (darwin) blk: {
             const volume = macos.disk("/System/Volumes/Data") orelse macos.disk("/") orelse break :blk false;
@@ -218,15 +273,16 @@ pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
             break :blk true;
         } else linux.errno(linux.syscall2(.statfs, @intFromPtr("/"), @intFromPtr(&stats))) == .SUCCESS;
         // Fragment-sized blocks; reserved free blocks count as unused.
-        var text: []const u8 = "—/—";
         if (queried) {
             const block_size: u128 = @intCast(stats.f_frsize);
             const total = @as(u128, stats.f_blocks) * block_size;
             const used = @as(u128, stats.f_blocks -| stats.f_bfree) * block_size;
-            text = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ try diskSize(allocator, used), try diskSize(allocator, total) });
-        }
-        items[0] = .{ .text = text, .tooltip = if (darwin) "Data volume usage" else "Root filesystem usage" };
-        return .{ .items = items };
+            var used_buffer: [48]u8 = undefined;
+            var total_buffer: [48]u8 = undefined;
+            items[0].text = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ try diskSize(&used_buffer, used), try diskSize(&total_buffer, total) });
+        } else items[0].text = try allocator.dupe(u8, "—/—");
+        items[0].tooltip = try allocator.dupe(u8, if (darwin) "Data volume usage" else "Root filesystem usage");
+        return result;
     }
     const now = std.Io.Clock.real.now(io).toSeconds();
     const report = if (std.mem.eql(u8, kind, "claude")) usage.claude.read(allocator, io, environ) else usage.antigravity.read(allocator, io, environ);
