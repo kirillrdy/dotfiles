@@ -10,7 +10,128 @@ const audio = @import("desktop-audio.zig");
 const battery_backend = @import("desktop-battery.zig");
 const backlight = @import("desktop-backlight.zig");
 const network_backend = @import("desktop-network.zig");
-const session = @import("desktop-session.zig");
+const session = struct {
+    //! Asynchronous logind actions. Result messages are valid for the callback only.
+    const dbus = @import("dbus");
+    const dbus_loop = @import("desktop-dbus-loop.zig");
+    const name = "org.freedesktop.login1";
+    const path = "/org/freedesktop/login1";
+    const manager = name ++ ".Manager";
+
+    const Action = enum { @"suspend", reboot, poweroff, logout };
+    const Result = union(enum) { success, cancelled, failure: []const u8 };
+
+    fn perform(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, loop: *mainloop.MainLoop, action: Action, controls: *Controls) ?*Job {
+        const job = allocator.create(Job) catch {
+            controls.sessionDone(.{ .failure = "Could not allocate session action" });
+            return null;
+        };
+        job.* = .{ .allocator = allocator, .environ = environ, .loop = loop, .action = action, .controls = controls };
+        if (action == .logout) {
+            if (environ.get("XDG_SESSION_ID")) |id| {
+                if (id.len != 0) job.session_id = allocator.dupe(u8, id) catch {
+                    allocator.destroy(job);
+                    controls.sessionDone(.{ .failure = "Could not allocate session ID" });
+                    return null;
+                };
+            }
+        }
+        loop.later(&job.idle, job, Job.start);
+        return job;
+    }
+
+    const Job = struct {
+        allocator: std.mem.Allocator,
+        environ: *const std.process.Environ.Map,
+        loop: *mainloop.MainLoop,
+        action: Action,
+        idle: u32 = 0,
+        cancelled: bool = false,
+        controls: *Controls,
+        source: ?*dbus_loop.Source = null,
+        serial: u32 = 0,
+        session_id: ?[]u8 = null,
+        stage: enum { capability, session, action } = .capability,
+        message: [512]u8 = @splat(0),
+
+        fn cancel(self: *Job) void {
+            if (self.cancelled) return;
+            self.cancelled = true;
+            self.loop.cancel(&self.idle);
+            self.loop.later(&self.idle, self, finishCancelled);
+        }
+        fn finish(self: *Job, result: Result) void {
+            self.loop.cancel(&self.idle);
+            if (self.source) |source| {
+                source.connection.cancel(self.serial);
+                dbus_loop.release(source);
+            }
+            self.controls.sessionDone(result);
+            if (self.session_id) |id| self.allocator.free(id);
+            self.allocator.destroy(self);
+        }
+        fn fail(self: *Job, comptime format: []const u8, args: anytype) void {
+            const text = std.fmt.bufPrint(&self.message, format, args) catch "Session action failed";
+            self.finish(.{ .failure = text });
+        }
+        fn finishCancelled(self: *Job) void {
+            self.finish(.cancelled);
+        }
+        fn start(self: *Job) void {
+            self.source = dbus_loop.acquire(self.allocator, self.loop.io, self.environ, self.loop, .system) catch |err| return self.fail("Could not connect to the system bus: {s}", .{@errorName(err)});
+            if (self.action == .logout) {
+                if (self.session_id) |id| {
+                    self.stage = .action;
+                    self.call(path, manager, "TerminateSession", .{@as([]const u8, id)}, 5000);
+                } else {
+                    self.stage = .session;
+                    self.call(path, manager, "GetSessionByPID", .{@as(u32, @intCast(std.os.linux.getpid()))}, 5000);
+                }
+            } else {
+                self.call(path, manager, switch (self.action) {
+                    .@"suspend" => "CanSuspend",
+                    .reboot => "CanReboot",
+                    .poweroff => "CanPowerOff",
+                    .logout => unreachable,
+                }, .{}, 5000);
+            }
+        }
+        fn call(self: *Job, object: []const u8, interface: []const u8, method: []const u8, args: anytype, timeout: u32) void {
+            const connection = self.source.?.connection;
+            self.serial = connection.call(.{ .destination = name, .path = object, .interface = interface, .member = method }, args, timeout, mainloop.erase(replied), self) catch |err| return self.fail("Could not call {s}: {s}", .{ method, @errorName(err) });
+        }
+        fn replied(self: *Job, reply: dbus.Reply) void {
+            const message = switch (reply) {
+                .ok => |value| value,
+                .failed => |failure| return self.fail("{s}: {s}", .{ failure.name, failure.text }),
+            };
+            if (self.cancelled) return self.finish(.cancelled);
+            switch (self.stage) {
+                .action => self.finish(.success),
+                .session => {
+                    const found = message.read(struct { dbus.ObjectPath }) catch return self.fail("Unexpected reply to GetSessionByPID", .{});
+                    self.stage = .action;
+                    self.call(found[0].value, name ++ ".Session", "Terminate", .{}, 5000);
+                },
+                .capability => {
+                    const value = message.read(struct { []const u8 }) catch return self.fail("Unexpected reply to the capability query", .{});
+                    const capability = value[0];
+                    if (!std.mem.eql(u8, capability, "yes") and !std.mem.eql(u8, capability, "challenge")) {
+                        self.finish(.{ .failure = if (std.mem.eql(u8, capability, "na")) "This power action is not supported" else if (std.mem.eql(u8, capability, "no")) "This power action is not permitted" else "This power action is inhibited or unavailable" });
+                        return;
+                    }
+                    self.stage = .action;
+                    self.call(path, manager, switch (self.action) {
+                        .@"suspend" => "Suspend",
+                        .reboot => "Reboot",
+                        .poweroff => "PowerOff",
+                        .logout => unreachable,
+                    }, .{true}, 120000);
+                },
+            }
+        }
+    };
+};
 const auth = @import("desktop-auth-dialog.zig");
 const native = @import("desktop-quick-settings-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
