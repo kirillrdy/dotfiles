@@ -17,29 +17,26 @@ const Resources = @import("desktop-resources.zig").Resources;
 pub const App = struct {
     allocator: std.mem.Allocator,
     id: []const u8 = "",
-    filename: ?[]const u8 = null,
     name: []const u8 = "Unnamed",
     icon: ?[]const u8 = null,
     exec: ?[]const u8 = null,
-    path: ?[]const u8 = null,
     terminal: bool = false,
     mime_types: []const []const u8 = &.{},
 
     pub fn destroy(self: *App) void {
         const gpa = self.allocator;
         gpa.free(self.id);
-        if (self.filename) |value| gpa.free(value);
         gpa.free(self.name);
-        for ([_]?[]const u8{ self.icon, self.exec, self.path }) |field| if (field) |value| gpa.free(value);
+        for ([_]?[]const u8{ self.icon, self.exec }) |field| if (field) |value| gpa.free(value);
         freeStrings(gpa, self.mime_types);
         gpa.destroy(self);
     }
 
-    pub fn parse(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, id: []const u8, filename: ?[]const u8) !?*App {
-        return build(gpa, io, environ, data, id, filename) catch |err| if (err == error.NotApplication) null else err;
+    pub fn parse(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, id: []const u8) !?*App {
+        return build(gpa, io, environ, data, id) catch |err| if (err == error.NotApplication) null else err;
     }
 
-    fn build(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, id: []const u8, filename: ?[]const u8) !*App {
+    fn build(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, id: []const u8) !*App {
         var file = KeyFile.parse(gpa, data) catch return error.NotApplication;
         defer file.deinit();
         if (file.first_group == null or !std.mem.eql(u8, file.first_group.?, "Desktop Entry")) return error.NotApplication;
@@ -63,10 +60,8 @@ pub const App = struct {
         const languages = languageNames(environ, gpa) catch &.{};
         defer freeStrings(gpa, languages);
         self.id = try gpa.dupe(u8, id);
-        self.filename = if (filename) |value| try gpa.dupe(u8, value) else null;
         self.name = try gpa.dupe(u8, file.localeString(group, "Name", languages) orelse "Unnamed");
         if (file.string(group, "Icon")) |value| self.icon = try gpa.dupe(u8, iconName(value));
-        self.path = if (file.string(group, "Path")) |value| try gpa.dupe(u8, value) else null;
         self.terminal = file.boolean(group, "Terminal");
         self.mime_types = try dupeList(gpa, file.list(group, "MimeType"));
         return self;
@@ -105,7 +100,6 @@ pub const App = struct {
                 uris.* = uris.*[uris.len..];
                 return;
             },
-            'k' => if (self.filename == null) return,
             '%', 'c' => {},
             else => return,
         };
@@ -121,7 +115,6 @@ pub const App = struct {
             switch (word[i]) {
                 '%' => try text.append(allocator, '%'),
                 'c' => try text.appendSlice(allocator, self.name),
-                'k' => if (self.filename) |filename| try text.appendSlice(allocator, filename),
                 else => {},
             }
         }
@@ -136,18 +129,11 @@ pub const App = struct {
     }
 
     pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
-        const directory = if (self.path) |value| (if (value.len > 0) value else null) else null;
-        const launched_file = if (self.filename) |filename| try std.fmt.allocPrint(gpa, "GIO_LAUNCHED_DESKTOP_FILE={s}", .{filename}) else null;
-        defer if (launched_file) |value| gpa.free(value);
-        const environment: []const []const u8 = if (launched_file) |*value| value[0..1] else &.{};
         var remaining = options.uris;
         while (true) {
             const args = try self.launchArgsFor(gpa, &remaining);
             defer freeArgv(gpa, args);
-            try spawnDetached(io, environ, gpa, loop, args, .{
-                .directory = directory,
-                .environment = environment,
-            });
+            try spawnDetached(io, environ, loop, args);
             if (remaining.len == 0) break;
         }
         if (done) |callback| Completion.later(gpa, loop, callback, context, true);
@@ -277,11 +263,6 @@ fn appendArg(allocator: std.mem.Allocator, args: *std.ArrayList([]u8), value: []
     args.appendAssumeCapacity(try allocator.dupe(u8, value));
 }
 
-const DetachedOptions = struct {
-    directory: ?[]const u8 = null,
-    environment: []const []const u8 = &.{},
-};
-
 const SpawnError = error{ FileNotFound, AccessDenied, SpawnFailed, EmptyCommand, OutOfMemory };
 
 fn reapDetached(ptr: *anyopaque) bool {
@@ -291,21 +272,11 @@ fn reapDetached(ptr: *anyopaque) bool {
     return (linux.errno(rc) == .SUCCESS and rc == 0) or linux.errno(rc) == .INTR;
 }
 
-pub fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, loop: ?*mainloop.MainLoop, args: []const []const u8, options: DetachedOptions) SpawnError!void {
+pub fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, loop: ?*mainloop.MainLoop, args: []const []const u8) SpawnError!void {
     if (args.len == 0) return error.EmptyCommand;
-    var extra_env: ?std.process.Environ.Map = null;
-    defer if (extra_env) |*m| m.deinit();
-    if (options.environment.len > 0) {
-        extra_env = try environ.clone(gpa);
-        for (options.environment) |entry| {
-            const eq = std.mem.indexOfScalar(u8, entry, '=') orelse return error.SpawnFailed;
-            try extra_env.?.put(entry[0..eq], entry[eq + 1 ..]);
-        }
-    }
     const child = std.process.spawn(io, .{
         .argv = args,
-        .environ_map = if (extra_env) |*m| m else environ,
-        .cwd = if (options.directory) |dir| .{ .path = dir } else .inherit,
+        .environ_map = environ,
         .pgid = 0,
     }) catch |err| return switch (err) {
         error.FileNotFound, error.NotDir => error.FileNotFound,
@@ -334,11 +305,9 @@ test "detached programs report exec failures" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var environ = try std.testing.environ.createMap(std.testing.allocator);
     defer environ.deinit();
-    const allocator = std.testing.allocator;
-    try spawnDetached(std.testing.io, &environ, allocator, null, &.{ "true", "argument" }, .{});
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, allocator, null, &.{"/nonexistent/program"}, .{}));
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, allocator, null, &.{"desktop-missing-program"}, .{}));
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, allocator, null, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
+    try spawnDetached(std.testing.io, &environ, null, &.{ "true", "argument" });
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, null, &.{"/nonexistent/program"}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, null, &.{"desktop-missing-program"}));
 }
 
 /// Free the result with `freeStrings`.
@@ -433,7 +402,7 @@ fn collect(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Envir
         }
         const data = paths.readFile(gpa, io, full, 1 << 20) catch continue;
         defer gpa.free(data);
-        const app = try App.parse(gpa, io, environ, data, id, full) orelse continue;
+        const app = try App.parse(gpa, io, environ, data, id) orelse continue;
         apps.append(gpa, app) catch |err| {
             app.destroy();
             return err;
@@ -451,7 +420,6 @@ pub fn lookup(resources: *Resources, id: []const u8) ?*App {
 
 const AssociationDir = struct {
     lists: []KeyFile,
-    applications: ?[]const u8,
     cache: ?KeyFile = null,
 
     fn deinit(self: *AssociationDir, allocator: std.mem.Allocator) void {
@@ -515,7 +483,6 @@ fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std
         }
         result.appendAssumeCapacity(.{
             .lists = try lists.toOwnedSlice(allocator),
-            .applications = if (base.applications) base.path else null,
             .cache = cache,
         });
     }
@@ -545,22 +512,6 @@ fn associated(file: *const KeyFile, group: []const u8, mime: []const u8, db: ?*c
 fn contains(list: []const []const u8, value: []const u8) bool {
     for (list) |item| if (std.mem.eql(u8, item, value)) return true;
     return false;
-}
-
-fn masked(dirs: []const AssociationDir, dir: usize, apps: []const *App, id: []const u8) bool {
-    const app = for (apps) |candidate| {
-        if (std.mem.eql(u8, candidate.id, id)) break candidate;
-    } else return false;
-    for (dirs[0..dir]) |earlier| {
-        const directory = earlier.applications orelse continue;
-        if (inDirectory(app, directory)) return true;
-    }
-    return false;
-}
-
-fn inDirectory(app: *const App, directory: []const u8) bool {
-    const filename = app.filename orelse return false;
-    return std.mem.startsWith(u8, filename, directory) and filename.len > directory.len and filename[directory.len] == '/';
 }
 
 fn declares(app: *const App, mime: []const u8, db: ?*const @import("desktop-mime.zig").Database) bool {
@@ -612,28 +563,27 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
             var defaults = associated(file, "Default Applications", mime, db);
             while (defaults.next()) |id| if (!results.has(id)) try results.add(gpa, id);
         };
-        for (dirs, 0..) |dir, index| {
+        for (dirs) |dir| {
             for (dir.lists) |*file| {
                 var added = associated(file, "Added Associations", mime, db);
                 while (added.next()) |id| {
-                    if (!masked(dirs, index, apps, id) and !blocklist.has(id) and !results.has(id)) try results.add(gpa, id);
+                    if (!blocklist.has(id) and !results.has(id)) try results.add(gpa, id);
                 }
                 var removed = associated(file, "Removed Associations", mime, db);
                 while (removed.next()) |id| {
-                    if (!masked(dirs, index, apps, id) and !blocklist.has(id) and !results.has(id)) try blocklist.add(gpa, id);
+                    if (!blocklist.has(id) and !results.has(id)) try blocklist.add(gpa, id);
                 }
             }
             if (dir.cache) |*cache| {
                 var cached = associated(cache, "MIME Cache", mime, db);
                 while (cached.next()) |id| {
-                    if (!masked(dirs, index, apps, id) and !blocklist.has(id) and !results.has(id)) try results.add(gpa, id);
-                }
-            } else if (dir.applications) |directory| {
-                for (apps) |app| {
-                    if (!inDirectory(app, directory) or !declares(app, mime, db)) continue;
-                    if (!blocklist.has(app.id) and !results.has(app.id)) try results.add(gpa, app.id);
+                    if (!blocklist.has(id) and !results.has(id)) try results.add(gpa, id);
                 }
             }
+        }
+        for (apps) |app| {
+            if (!declares(app, mime, db)) continue;
+            if (!blocklist.has(app.id) and !results.has(app.id)) try results.add(gpa, app.id);
         }
     }
     var found: std.ArrayList(*App) = .empty;
@@ -720,14 +670,14 @@ test "Exec field codes expand like GIO" {
         \\Type=Application
         \\Name=It's Mine
         \\Icon=mine.png
-        \\Exec=sh -c "echo %%" %F %u %i %c %k --flag=%d
-    , "mine.desktop", "/tmp/mine dir/mine.desktop")).?;
+        \\Exec=sh -c "echo %%" %F %u %i %c --flag=%d
+    , "mine.desktop")).?;
     defer app.destroy();
     try std.testing.expectEqualStrings("mine", app.icon.?);
     var none: []const []const u8 = &.{};
     const args = try app.argvFor(std.testing.allocator, &none);
     defer freeArgv(std.testing.allocator, args);
-    const expected = [_][]const u8{ "sh", "-c", "echo %", "--icon", "mine", "It's Mine", "/tmp/mine dir/mine.desktop", "--flag=" };
+    const expected = [_][]const u8{ "sh", "-c", "echo %", "--icon", "mine", "It's Mine", "--flag=" };
     try std.testing.expectEqual(expected.len, args.len);
     for (expected, args) |want, got| try std.testing.expectEqualStrings(want, got);
 }

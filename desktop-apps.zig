@@ -503,7 +503,7 @@ test "overview search navigates results from the end of the query" {
     for (&created, 0..) |*slot, index| {
         var buffer: [128]u8 = undefined;
         const source = try std.fmt.bufPrint(&buffer, "[Desktop Entry]\nType=Application\nName=Editor {d}\nExec=true\n", .{index});
-        slot.* = (try App.parse(std.testing.allocator, std.testing.io, &env.map, source, "", null)) orelse return error.AppInfoCreationFailed;
+        slot.* = (try App.parse(std.testing.allocator, std.testing.io, &env.map, source, "")) orelse return error.AppInfoCreationFailed;
         try launcher.add(slot.*);
     }
     defer for (created) |info| info.destroy();
