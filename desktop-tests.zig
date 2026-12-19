@@ -1,7 +1,6 @@
 const std = @import("std");
 const panel = @import("desktop-panel-data.zig");
 const usage = @import("desktop-usage.zig");
-const codex = usage.codex;
 const claude = usage.claude;
 const antigravity = usage.antigravity;
 const utc = &@import("desktop-datetime.zig").Zone.utc;
@@ -40,24 +39,20 @@ test "usage renders remaining budget for both popup windows" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
-    const windows = codex.parseUsage(allocator, "{\"rate_limit\":{\"primary_window\":{\"used_percent\":46},\"secondary_window\":{\"used_percent\":7}}}");
-    const out = try usage.update(allocator, utc, .{ .name = "Codex", .windows = windows }, "icon", 1000);
+    const out = try usage.update(allocator, utc, .{ .name = "Claude", .windows = .{ .{ .used = 46 }, .{ .used = 7 } } }, "icon", 1000);
     try strings("54%", out.items.?[0].text);
     try strings("icon", out.items.?[0].icon);
-    try expect(std.mem.indexOf(u8, out.tooltip, "Codex allowance remaining") != null);
+    try expect(std.mem.indexOf(u8, out.tooltip, "Claude allowance remaining") != null);
     try expect(std.mem.indexOf(u8, out.tooltip, "7d: 93% remaining") != null);
     try equal(@as(?f64, 54), out.windows[0].percent);
     try strings("", out.@"error");
-    const missing = try usage.update(allocator, utc, .{ .name = "Codex", .windows = codex.parseUsage(allocator, "{\"rate_limit\":{\"secondary_window\":{\"used_percent\":7}}}") }, "", 1000);
+    const missing = try usage.update(allocator, utc, .{ .name = "Claude", .windows = .{ null, .{ .used = 7 } } }, "", 1000);
     try strings("—", missing.items.?[0].text);
     try equal(@as(?f64, null), missing.windows[0].percent);
     try equal(@as(?f64, 93), missing.windows[1].percent);
-    for ([_][]const u8{ "null", "true", "{}" }) |value| {
-        const invalid = try std.fmt.allocPrint(allocator, "{{\"rate_limit\":{{\"primary_window\":{{\"used_percent\":{s}}}}}}}", .{value});
-        const out_invalid = try usage.update(allocator, utc, .{ .name = "Codex", .windows = codex.parseUsage(allocator, invalid) }, "", 1000);
-        try strings("Codex usage is unavailable", out_invalid.@"error");
-        try equal(@as(usize, 0), out_invalid.windows.len);
-    }
+    const none = try usage.update(allocator, utc, .{ .name = "Claude" }, "", 1000);
+    try strings("Claude usage is unavailable", none.@"error");
+    try equal(@as(usize, 0), none.windows.len);
 }
 test "usage reset countdown handles missing invalid and past timestamps" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -67,7 +62,7 @@ test "usage reset countdown handles missing invalid and past timestamps" {
         [_]?i64{ 1000 + 2 * 86400 + 3 * 3600, 1000 + 2 * 3600 + 15 * 60, 900, null },
         [_][]const u8{ "Resets in 2d 3h", "Resets in 2h 15m", "Resets in now", "Resets: —" },
     ) |reset_at, want| {
-        const out = try usage.update(allocator, utc, .{ .name = "Codex", .windows = .{ .{ .used = 0, .reset_at = reset_at }, null } }, "", 1000);
+        const out = try usage.update(allocator, utc, .{ .name = "Claude", .windows = .{ .{ .used = 0, .reset_at = reset_at }, null } }, "", 1000);
         try strings(want, out.windows[0].reset);
     }
 }

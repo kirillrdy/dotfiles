@@ -11,7 +11,7 @@ const Desk = @import("desktop-compositor.zig").Desk;
 const panel_height: u16 = 32;
 const left_widgets = [_]widgets.Options{.{ .kind = "activities" }};
 const center_widgets = [_]widgets.Options{.{ .kind = "clock" }};
-const right_widgets = [_]widgets.Options{ .{ .source = "codex" }, .{ .source = "claude" }, .{ .source = "antigravity" }, .{ .kind = "monitors", .source = "monitors" }, .{ .source = "disk" }, .{ .source = "status" } };
+const right_widgets = [_]widgets.Options{ .{ .source = "claude" }, .{ .source = "antigravity" }, .{ .kind = "monitors", .source = "monitors" }, .{ .source = "disk" }, .{ .source = "status" } };
 
 const Slot = struct {
     module: *widgets.Module,
@@ -38,7 +38,6 @@ pub const Panel = struct {
     fn appendGroup(self: *Panel, options: []const widgets.Options) usize {
         var count: usize = 0;
         for (options) |option| {
-            if (!self.app.codex and std.mem.eql(u8, option.source, "codex")) continue;
             count += 1;
             const module = widgets.init(self.app.allocator, self.app.io, self.app.environ, self.app.loop, self.app.resources, option, self.app.devices, self);
             module.refresh = self.app.refresh;
@@ -314,7 +313,6 @@ pub const Service = struct {
     resources: *Resources,
     devices: *@import("desktop-devices.zig").Service,
     notices: ?*@import("desktop-notifications.zig").Service,
-    codex: bool,
     client: *wire.Client = undefined,
     listener: wire.Listener = undefined,
     panels: std.ArrayList(*Panel) = .empty,
@@ -327,11 +325,7 @@ pub const Service = struct {
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, devices: *@import("desktop-devices.zig").Service, notices: ?*@import("desktop-notifications.zig").Service, refresh: ?widgets.Refresh) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
-        const codex = if (@import("desktop-paths.zig").findProgram(allocator, io, environ, "codex")) |found| blk: {
-            allocator.free(found);
-            break :blk true;
-        } else false;
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .refresh = refresh, .resources = resources, .codex = codex, .devices = devices, .notices = notices };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .refresh = refresh, .resources = resources, .devices = devices, .notices = notices };
         const client = try wire.Client.acquire(allocator, io, environ, loop);
         errdefer client.release();
         if (client.shell == null) return error.LayerShellUnavailable;

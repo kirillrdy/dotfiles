@@ -14,10 +14,6 @@ let
         find $out/share/X11/locale -type f -exec sed -i \
           "s@${pkgs.libx11}/share/X11/locale@$out/share/X11/locale@g" {} +
       '';
-  codexIcon = pkgs.fetchurl {
-    url = "https://raw.githubusercontent.com/kevinpita/codex-usage-extension/b88a5d0b02b37e9a06b8266bd5f29fa6a5f16213/codex-icon-22.png";
-    hash = "sha256-kI1mut3KtZNahi8btZNSdogSrF+Z44yXqaZ4Jxf5L+E=";
-  };
   feedbackSound =
     pkgs.runCommand "desktop-volume-feedback.wav"
       {
@@ -118,7 +114,6 @@ pkgs.stdenv.mkDerivation {
   VULKAN_INCLUDE_DIR = "${pkgs.vulkan-headers}/include";
   # Runtime asset paths, compiled into the executable.
   DESKTOP_RUNTIME_SOUND_FILE = "${feedbackSound}";
-  DESKTOP_RUNTIME_CODEX_ICON = "${codexIcon}";
   DESKTOP_RUNTIME_XLOCALE_DIR = "${composeData}/share/X11/locale";
   # The desktop draws with Adwaita Sans and Adwaita Mono, and emoji with Noto.
   DESKTOP_RUNTIME_EMOJI_FONT = "${pkgs.noto-fonts-color-emoji}/share/fonts/noto/NotoColorEmoji.ttf";

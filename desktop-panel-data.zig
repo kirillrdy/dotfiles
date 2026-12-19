@@ -201,13 +201,11 @@ pub const Statfs = extern struct {
 };
 
 pub fn isUsage(kind: []const u8) bool {
-    return std.mem.eql(u8, kind, "codex") or std.mem.eql(u8, kind, "claude") or std.mem.eql(u8, kind, "antigravity");
+    return std.mem.eql(u8, kind, "claude") or std.mem.eql(u8, kind, "antigravity");
 }
 
 pub fn usageIcon(kind: []const u8) []const u8 {
-    if (std.mem.eql(u8, kind, "claude")) return "claude-usage-symbolic";
-    if (std.mem.eql(u8, kind, "antigravity")) return "antigravity-usage-symbolic";
-    return @import("options").CODEX_ICON orelse "";
+    return if (std.mem.eql(u8, kind, "claude")) "claude-usage-symbolic" else "antigravity-usage-symbolic";
 }
 
 pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, zone: *const @import("desktop-datetime.zig").Zone, kind: []const u8) !Update {
@@ -231,6 +229,6 @@ pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
         return .{ .items = items };
     }
     const now = std.Io.Clock.real.now(io).toSeconds();
-    const report = if (std.mem.eql(u8, kind, "claude")) usage.claude.read(allocator, io, environ) else if (std.mem.eql(u8, kind, "antigravity")) usage.antigravity.read(allocator, io, environ) else usage.codex.read(allocator, io, environ);
+    const report = if (std.mem.eql(u8, kind, "claude")) usage.claude.read(allocator, io, environ) else usage.antigravity.read(allocator, io, environ);
     return usage.update(allocator, zone, report, usageIcon(kind), now);
 }

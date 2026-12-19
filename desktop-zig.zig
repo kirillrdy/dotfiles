@@ -370,8 +370,8 @@ const auth_dialog = @import("desktop-auth-dialog.zig");
 const collectors = struct {
     const data = @import("desktop-panel-data.zig");
     const devices = @import("desktop-devices.zig");
-    const kinds = [_][]const u8{ "monitors", "disk", "codex", "claude", "antigravity" };
-    const intervals = [_]u32{ 1, 10, 240, 240, 240 };
+    const kinds = [_][]const u8{ "monitors", "disk", "claude", "antigravity" };
+    const intervals = [_]u32{ 1, 10, 240, 240 };
 
     pub const Service = struct {
         allocator: std.mem.Allocator,

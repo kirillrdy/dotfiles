@@ -1,4 +1,4 @@
-//! Cached native panel content and Codex/Claude usage controls.
+//! Cached native panel content and Claude/Antigravity usage controls.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const raster = @import("desktop-raster.zig");
@@ -247,7 +247,7 @@ pub const View = struct {
             const gap: f64 = if (self.status) 8 else 0;
             x += gap / 2;
             const width = if (self.usage and (self.window_percent[0] != null or self.window_percent[1] != null))
-                (if (item.icon.value.len != 0) @as(f64, 16) else item.label.width()) + usage_bar_spacing + usage_bar_width
+                16 + usage_bar_spacing + usage_bar_width
             else
                 (if (item.icon.value.len != 0) @as(f64, 16) else 0) + (if (item.icon.value.len != 0 and item.label.value.len != 0) @as(f64, 6) else 0) + item.label.width();
             item.rect = .{ .x = x, .y = 0, .width = width, .height = height };
@@ -320,7 +320,7 @@ pub const View = struct {
             const has_bars = self.usage and (self.window_percent[0] != null or self.window_percent[1] != null);
             for (self.items) |item| {
                 if (!item.visible) continue;
-                item.paint(buffer, self.scale, fg, !has_bars or item.icon.value.len == 0);
+                item.paint(buffer, self.scale, fg, !has_bars);
                 if (!has_bars) continue;
                 const bar_x = item.rect.x + item.rect.width - usage_bar_width;
                 const top = (height - 2 * usage_bar_height - usage_bar_gap) / 2;
@@ -482,7 +482,7 @@ test "integration: Usage wraps errors, scales pixels, and retains remaining-budg
     defer view.deinit(allocator);
     try view.prepare(allocator, 1);
     const height = view.height;
-    view.error_label.set(allocator, "Cannot refresh usage. Sign in with codex login and try again.");
+    view.error_label.set(allocator, "Cannot refresh usage. Sign in with claude and try again.");
     view.values = .{ 54, 0 };
     view.enabled = true;
     try view.prepare(allocator, 2);

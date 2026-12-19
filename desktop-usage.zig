@@ -1,4 +1,4 @@
-//! Allowance usage shared by the Codex, Claude, and Antigravity panel indicators.
+//! Allowance usage shared by the Claude and Antigravity panel indicators.
 //! Providers parse their service's response into a `Report`;
 //! `update` renders it as remaining budget for the panel and popup.
 const std = @import("std");
@@ -10,8 +10,8 @@ const Zone = datetime.Zone;
 const FetchResponse = struct { status: std.http.Status, body: []u8 };
 const FetchOptions = struct {
     url: []const u8,
-    headers: []const std.http.Header = &.{},
-    user_agent: []const u8 = "codex-cli",
+    headers: []const std.http.Header,
+    user_agent: []const u8,
     body: ?[]const u8 = null,
 };
 
@@ -131,44 +131,6 @@ pub fn update(allocator: std.mem.Allocator, zone: *const Zone, report: Report, i
     const checked = try localTime(allocator, zone, now, "Checked: %H:%M:%S");
     return .{ .items = items, .tooltip = try tooltip.toOwnedSlice(), .windows = windows, .checked = checked };
 }
-
-pub const codex = struct {
-    pub fn parseUsage(allocator: std.mem.Allocator, body: []const u8) [2]?Window {
-        const Limit = ?struct { used_percent: f64, reset_at: ?i64 = null };
-        const data = parse(struct { rate_limit: struct { primary_window: Limit = null, secondary_window: Limit = null } = .{} }, allocator, body) catch return .{ null, null };
-        var windows: [2]?Window = .{ null, null };
-        for (&windows, [_]Limit{ data.rate_limit.primary_window, data.rate_limit.secondary_window }) |*window, limit| {
-            if (limit) |l| window.* = .{ .used = l.used_percent, .reset_at = l.reset_at };
-        }
-        return windows;
-    }
-
-    pub fn read(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Report {
-        return fetchCodex(allocator, io, environ) catch .{ .name = "Codex", .@"error" = "Codex usage is unavailable; check login and network" };
-    }
-
-    fn fetchCodex(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Report {
-        const dir = environ.get("CODEX_HOME") orelse try std.fmt.allocPrint(allocator, "{s}/.codex", .{environ.get("HOME") orelse return error.NoHome});
-        const auth = try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(allocator, "{s}/auth.json", .{dir}), allocator, .limited(4 * 1024 * 1024));
-        const Tokens = struct { access_token: []const u8 = "", account_id: []const u8 = "" };
-        const tokens = (try parse(struct { tokens: ?Tokens = null }, allocator, auth)).tokens orelse try parse(Tokens, allocator, auth);
-        const token = tokens.access_token;
-        if (token.len == 0) return .{ .name = "Codex", .@"error" = "Sign in with codex login to see account usage" };
-        const account = tokens.account_id;
-        if (std.mem.indexOfAny(u8, account, "\r\n") != null) return error.InvalidAccount;
-        const headers = [_]std.http.Header{
-            try bearerHeader(allocator, token),
-            .{ .name = "ChatGPT-Account-Id", .value = account },
-        };
-        const response = try fetch(allocator, io, environ, .{
-            .url = "https://chatgpt.com/backend-api/wham/usage",
-            .headers = headers[0..if (account.len > 0) 2 else 1],
-        });
-        defer allocator.free(response.body);
-        if (try statusError(allocator, "Codex", response.status, "Codex login needs refreshing; run codex login")) |report| return report;
-        return .{ .name = "Codex", .windows = parseUsage(allocator, response.body) };
-    }
-};
 
 pub const claude = struct {
     pub fn parseUsage(allocator: std.mem.Allocator, body: []const u8) [2]?Window {
@@ -416,7 +378,7 @@ test "pace marks the remaining share expected from even usage until the reset" {
     try std.testing.expectEqual(@as(f64, 100), pace(now + 8 * 86400, now, periods[1]).?);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const result = try update(arena.allocator(), &Zone.utc, .{ .name = "Codex", .windows = .{
+    const result = try update(arena.allocator(), &Zone.utc, .{ .name = "Claude", .windows = .{
         .{ .used = 46, .reset_at = now + 2 * 3600 + 15 * 60 },
         .{ .used = 7, .reset_at = now + 4 * 86400 + 8 * 3600 },
     } }, "icon", now);
