@@ -1,8 +1,6 @@
-//! Installed applications from XDG desktop entries, in Zig, with the semantics
-//! of GIO's GDesktopAppInfo: the application
-//! directories and desktop file IDs, GKeyFile parsing with localized keys,
-//! visibility rules, Exec field codes and command-line parsing, and launching
-//! by executing the command.
+//! Installed applications from XDG desktop entries, in Zig: the application
+//! directories and desktop file IDs, Exec field codes and command-line
+//! parsing, and launching by executing the command.
 //!
 //! Applications are kept in a single list owned by `Resources` and borrowed
 //! by callers.
@@ -57,15 +55,8 @@ pub const App = struct {
             defer freeArgv(gpa, words);
             gpa.free(paths.findProgram(gpa, io, environ, words[0]) orelse return error.NotApplication);
         };
-        const languages = languageNames(environ, gpa) catch &.{};
-        defer freeStrings(gpa, languages);
         self.id = try gpa.dupe(u8, id);
-        var localized_key: [256]u8 = undefined;
-        const name = for (languages) |language| {
-            const localized = std.fmt.bufPrint(&localized_key, "Name[{s}]", .{language}) catch continue;
-            if (file.string(group, localized)) |value| break value;
-        } else file.string(group, "Name");
-        self.name = try gpa.dupe(u8, name orelse "Unnamed");
+        self.name = try gpa.dupe(u8, file.string(group, "Name") orelse "Unnamed");
         if (file.string(group, "Icon")) |value| {
             const icon = if (std.fs.path.isAbsolute(value)) value else for ([_][]const u8{ ".png", ".xpm", ".svg", ".svgz" }) |suffix| {
                 if (std.mem.endsWith(u8, value, suffix)) break value[0 .. value.len - suffix.len];
@@ -160,49 +151,6 @@ pub const App = struct {
 pub fn freeArgv(allocator: std.mem.Allocator, argv: []const []u8) void {
     for (argv) |word| allocator.free(word);
     allocator.free(argv);
-}
-
-fn languageNames(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator) ![]const []const u8 {
-    var value: []const u8 = "C";
-    for ([_][]const u8{ "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" }) |name| if (environ.get(name)) |found| if (found.len > 0) {
-        value = found;
-        break;
-    };
-    var names: std.ArrayList([]const u8) = .empty;
-    errdefer {
-        for (names.items) |name| allocator.free(name);
-        names.deinit(allocator);
-    }
-    var locales = std.mem.splitScalar(u8, value, ':');
-    while (locales.next()) |locale| {
-        if (locale.len == 0) continue;
-        const at = std.mem.indexOfScalar(u8, locale, '@');
-        const modifier = if (at) |index| locale[index..] else "";
-        const base = locale[0 .. at orelse locale.len];
-        const dot = std.mem.indexOfScalar(u8, base, '.');
-        const codeset = if (dot) |index| base[index..] else "";
-        const before_codeset = base[0 .. dot orelse base.len];
-        const underscore = std.mem.indexOfScalar(u8, before_codeset, '_');
-        const territory = if (underscore) |index| before_codeset[index..] else "";
-        const language = before_codeset[0 .. underscore orelse before_codeset.len];
-        const present: u3 = @as(u3, @intFromBool(codeset.len > 0)) | @as(u3, @intFromBool(territory.len > 0)) << 1 | @as(u3, @intFromBool(modifier.len > 0)) << 2;
-        var mask: u4 = 8;
-        while (mask > 0) {
-            mask -= 1;
-            const parts: u3 = @intCast(mask);
-            if (parts & ~present != 0) continue;
-            try names.ensureUnusedCapacity(allocator, 1);
-            names.appendAssumeCapacity(try std.mem.concat(allocator, u8, &.{
-                language,
-                if (parts & 2 != 0) territory else "",
-                if (parts & 1 != 0) codeset else "",
-                if (parts & 4 != 0) modifier else "",
-            }));
-        }
-    }
-    try names.ensureUnusedCapacity(allocator, 1);
-    names.appendAssumeCapacity(try allocator.dupe(u8, "C"));
-    return names.toOwnedSlice(allocator);
 }
 
 /// Splits an Exec line on whitespace; double quotes group words and `\"` is a
@@ -515,28 +463,6 @@ pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem
         break :blk defaultFor(gpa, resources, db.forFile(io, path)) orelse return error.NoHandler;
     };
     try app.launch(gpa, io, environ, loop, uri);
-}
-
-test "localized names pick the most specific locale variant" {
-    const allocator = std.testing.allocator;
-    var environ: std.process.Environ.Map = .init(allocator);
-    defer environ.deinit();
-    try environ.put("LANGUAGE", "de_DE.UTF-8@euro");
-    const languages = try languageNames(&environ, allocator);
-    defer freeStrings(allocator, languages);
-    try std.testing.expectEqualStrings("de_DE.UTF-8@euro", languages[0]);
-    try std.testing.expectEqualStrings("de_DE@euro", languages[1]);
-    try std.testing.expectEqualStrings("de", languages[languages.len - 2]);
-    try std.testing.expectEqualStrings("C", languages[languages.len - 1]);
-    const app = (try App.parse(allocator, std.testing.io, &environ,
-        \\[Desktop Entry]
-        \\Type=Application
-        \\Name=Files
-        \\Name[de]=Dateien
-        \\Name[de_DE@euro]=Dateien (Euro)
-    , "files.desktop")).?;
-    defer app.destroy();
-    try std.testing.expectEqualStrings("Dateien (Euro)", app.name);
 }
 
 test "desktop entry icons drop image suffixes" {
