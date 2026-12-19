@@ -527,7 +527,8 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         uri = built;
     }
     replyHandle(server, message, request.handle);
-    appinfo.launchDefaultForUri(server.environ, server.allocator, server.resources, server.loop, uri, .{}, mainloop.erase(Request.uriFinished), request) catch Request.uriFinished(request, false);
+    appinfo.launchDefaultForUri(server.environ, server.allocator, server.resources, server.loop, uri) catch return Request.uriFinished(request, false);
+    Request.uriFinished(request, true);
 }
 fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
     const flags = args[1].uint32;

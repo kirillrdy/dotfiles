@@ -104,7 +104,7 @@ pub const Launcher = struct {
         try self.entries.append(item);
     }
     pub fn load(self: *Launcher) !void {
-        for (appinfo.all(self.resources)) |info| try self.add(info);
+        for (self.resources.apps()) |info| try self.add(info);
         self.refresh();
     }
     pub fn searchText(self: *const Launcher) []const u8 {
@@ -189,7 +189,7 @@ pub const Launcher = struct {
             self.hide();
             return true;
         };
-        info.launch(self.allocator, self.io, self.environ, self.loop, .{}, null, null) catch |err| {
+        info.launch(self.allocator, self.io, self.environ, self.loop, &.{}) catch |err| {
             var buffer: [512]u8 = undefined;
             const reason: []const u8 = switch (err) {
                 error.FileNotFound => "No such file or directory",

@@ -128,19 +128,18 @@ pub const App = struct {
         try appendArg(allocator, args, path);
     }
 
-    pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
-        var remaining = options.uris;
+    pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, uris: []const []const u8) !void {
+        var remaining = uris;
         while (true) {
             const args = try self.launchArgsFor(gpa, &remaining);
             defer freeArgv(gpa, args);
             try spawnDetached(io, environ, loop, args);
             if (remaining.len == 0) break;
         }
-        if (done) |callback| Completion.later(gpa, loop, callback, context, true);
     }
 
     /// Free the result with `freeArgv`.
-    pub fn launchArgsFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
+    fn launchArgsFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
         const args = try self.argvFor(allocator, uris);
         if (!self.terminal) return args;
         errdefer freeArgv(allocator, args);
@@ -159,34 +158,6 @@ pub fn freeArgv(allocator: std.mem.Allocator, argv: []const []u8) void {
     for (argv) |word| allocator.free(word);
     allocator.free(argv);
 }
-
-const LaunchOptions = struct {
-    uris: []const []const u8 = &.{},
-};
-
-pub const Done = *const fn (?*anyopaque, bool) void;
-
-const Completion = struct {
-    allocator: std.mem.Allocator,
-    done: Done,
-    context: ?*anyopaque,
-    ok: bool,
-
-    fn later(gpa: std.mem.Allocator, loop: *mainloop.MainLoop, done: Done, context: ?*anyopaque, ok: bool) void {
-        const self = gpa.create(Completion) catch return done(context, ok);
-        self.* = .{ .allocator = gpa, .done = done, .context = context, .ok = ok };
-        _ = loop.idle(self, deliver);
-    }
-
-    fn deliver(self: *Completion) bool {
-        const done = self.done;
-        const context = self.context;
-        const ok = self.ok;
-        self.allocator.destroy(self);
-        done(context, ok);
-        return false;
-    }
-};
 
 fn iconName(value: []const u8) []const u8 {
     if (std.fs.path.isAbsolute(value)) return value;
@@ -263,7 +234,7 @@ fn appendArg(allocator: std.mem.Allocator, args: *std.ArrayList([]u8), value: []
     args.appendAssumeCapacity(try allocator.dupe(u8, value));
 }
 
-const SpawnError = error{ FileNotFound, AccessDenied, SpawnFailed, EmptyCommand, OutOfMemory };
+const SpawnError = error{ FileNotFound, AccessDenied, SpawnFailed, OutOfMemory };
 
 fn reapDetached(ptr: *anyopaque) bool {
     const pid: linux.pid_t = @intCast(@intFromPtr(ptr));
@@ -273,7 +244,6 @@ fn reapDetached(ptr: *anyopaque) bool {
 }
 
 pub fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, loop: ?*mainloop.MainLoop, args: []const []const u8) SpawnError!void {
-    if (args.len == 0) return error.EmptyCommand;
     const child = std.process.spawn(io, .{
         .argv = args,
         .environ_map = environ,
@@ -373,10 +343,6 @@ pub fn loadAll(gpa: std.mem.Allocator, resources: *Resources) ![]*App {
     return apps.toOwnedSlice(gpa);
 }
 
-pub fn all(resources: *Resources) []*App {
-    return resources.apps();
-}
-
 fn collect(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, directory: []const u8, prefix: []const u8, seen: *std.StringHashMapUnmanaged(void), apps: *std.ArrayList(*App)) !void {
     const entries = paths.list(gpa, io, directory) catch return;
     defer paths.freeList(gpa, entries);
@@ -429,19 +395,13 @@ const AssociationDir = struct {
     }
 };
 
-const Associations = struct {
-    dirs: []AssociationDir,
-    application_dirs: []const []const u8,
+fn freeAssociationDirs(allocator: std.mem.Allocator, dirs: []AssociationDir) void {
+    for (dirs) |*dir| dir.deinit(allocator);
+    allocator.free(dirs);
+}
 
-    fn deinit(self: *Associations, allocator: std.mem.Allocator) void {
-        for (self.dirs) |*dir| dir.deinit(allocator);
-        allocator.free(self.dirs);
-        freeStrings(allocator, self.application_dirs);
-    }
-};
-
-/// Free the result with `Associations.deinit`.
-fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) !Associations {
+/// Free the result with `freeAssociationDirs`.
+fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) ![]AssociationDir {
     var desktops: std.ArrayList([]const u8) = .empty;
     defer {
         for (desktops.items) |desktop| allocator.free(desktop);
@@ -453,7 +413,7 @@ fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std
         desktops.appendAssumeCapacity(try std.ascii.allocLowerString(allocator, desktop));
     };
     const application_dirs = try applicationDirectories(environ, allocator, dirs);
-    errdefer freeStrings(allocator, application_dirs);
+    defer freeStrings(allocator, application_dirs);
     var bases: std.ArrayList(struct { path: []const u8, applications: bool }) = .empty;
     defer bases.deinit(allocator);
     try bases.append(allocator, .{ .path = dirs.config, .applications = false });
@@ -486,7 +446,7 @@ fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std
             .cache = cache,
         });
     }
-    return .{ .dirs = try result.toOwnedSlice(allocator), .application_dirs = application_dirs };
+    return result.toOwnedSlice(allocator);
 }
 
 fn appendKeyFile(allocator: std.mem.Allocator, io: std.Io, lists: *std.ArrayList(KeyFile), comptime format: []const u8, args: anytype) !void {
@@ -507,11 +467,6 @@ fn associated(file: *const KeyFile, group: []const u8, mime: []const u8, db: ?*c
         if (std.mem.eql(u8, key, mime)) return std.mem.tokenizeScalar(u8, entry.value, ';');
     }
     return std.mem.tokenizeScalar(u8, "", ';');
-}
-
-fn contains(list: []const []const u8, value: []const u8) bool {
-    for (list) |item| if (std.mem.eql(u8, item, value)) return true;
-    return false;
 }
 
 fn declares(app: *const App, mime: []const u8, db: ?*const @import("desktop-mime.zig").Database) bool {
@@ -537,7 +492,8 @@ const Ids = struct {
         self.items.deinit(allocator);
     }
     fn has(self: *const Ids, id: []const u8) bool {
-        return contains(self.items.items, id);
+        for (self.items.items) |item| if (std.mem.eql(u8, item, id)) return true;
+        return false;
     }
     fn add(self: *Ids, allocator: std.mem.Allocator, id: []const u8) !void {
         try self.items.ensureUnusedCapacity(allocator, 1);
@@ -550,10 +506,9 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
     const ancestry: ?[]const []const u8 = if (db) |value| try value.ancestry(gpa, content_type) else null;
     defer if (ancestry) |owned| gpa.free(owned);
     const types = ancestry orelse &.{content_type};
-    var associations = try associationDirs(gpa, resources.io, resources.environ, resources.dirs());
-    defer associations.deinit(gpa);
-    const dirs = associations.dirs;
-    const apps = all(resources);
+    const dirs = try associationDirs(gpa, resources.io, resources.environ, resources.dirs());
+    defer freeAssociationDirs(gpa, dirs);
+    const apps = resources.apps();
     var blocklist: Ids = .{};
     defer blocklist.deinit(gpa);
     var results: Ids = .{};
@@ -612,7 +567,7 @@ fn uriScheme(uri: []const u8) ?[]const u8 {
     return null;
 }
 
-pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, resources: *Resources, loop: *mainloop.MainLoop, uri: []const u8, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
+pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, resources: *Resources, loop: *mainloop.MainLoop, uri: []const u8) !void {
     const io = resources.io;
     const scheme = uriScheme(uri) orelse return error.InvalidUri;
     const app = defaultForScheme(gpa, resources, scheme) orelse blk: {
@@ -622,10 +577,7 @@ pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem
         const db = resources.mimeDatabase() orelse return error.NoHandler;
         break :blk defaultFor(gpa, resources, db.forFile(io, path)) orelse return error.NoHandler;
     };
-    var launch_options = options;
-    const list = [_][]const u8{uri};
-    launch_options.uris = &list;
-    try app.launch(gpa, io, environ, loop, launch_options, done, context);
+    try app.launch(gpa, io, environ, loop, &.{uri});
 }
 
 test "key files and locales" {

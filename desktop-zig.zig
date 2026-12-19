@@ -345,18 +345,8 @@ fn runOpen(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
         file_uri = @import("desktop-paths.zig").fileUri(allocator, real_path orelse target) catch return 1;
         break :blk file_uri.?;
     };
-    const State = struct {
-        done: bool = false,
-        ok: bool = false,
-        fn finished(self: *@This(), ok: bool) void {
-            self.ok = ok;
-            self.done = true;
-        }
-    };
-    var state: State = .{};
-    @import("desktop-appinfo.zig").launchDefaultForUri(environ, allocator, resources, loop, uri, .{}, mainloop.erase(State.finished), &state) catch return 1;
-    while (!state.done) _ = loop.iteration(true);
-    return if (state.ok) 0 else 1;
+    @import("desktop-appinfo.zig").launchDefaultForUri(environ, allocator, resources, loop, uri) catch return 1;
+    return 0;
 }
 fn runAskpass(init: std.process.Init, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return 1;
