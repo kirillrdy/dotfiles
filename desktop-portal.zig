@@ -332,7 +332,7 @@ const Request = struct {
         if (chosen) |output| {
             session_info.width = output.width;
             session_info.height = output.height;
-            session_info.stream = Video.Stream.create(self.server.allocator, self.server.io, self.server.environ, self.server.loop, output.name, session_info.cursor, mainloop.erase(streamReady), session_info) catch return streamReady(session_info, null);
+            session_info.stream = Video.Stream.create(self.server.allocator, self.server.io, self.server.environ, self.server.loop, output.name, session_info.cursor, session_info) catch return streamReady(session_info, null);
         } else {
             self.respond(1, portal_options.empty);
             self.destroy();
@@ -688,16 +688,15 @@ const Video = struct {
         failed: bool = false,
         announced: bool = false,
         ticks: u32 = 0,
-        callback: *const fn (?*anyopaque, ?u32) void,
-        data: ?*anyopaque,
+        session: *Session,
         mutex: std.Io.Mutex = .init,
         image: ?Image = null,
         broken: std.atomic.Value(bool) = .init(false),
 
-        pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?u32) void, data: ?*anyopaque) !*Stream {
+        pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, session: *Session) !*Stream {
             const self = try allocator.create(Stream);
             errdefer allocator.destroy(self);
-            self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .name = try allocator.dupe(u8, name), .cursor = cursor, .callback = callback, .data = data };
+            self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .name = try allocator.dupe(u8, name), .cursor = cursor, .session = session };
             self.timer = loop.timeout(10, self, tick);
             return self;
         }
@@ -762,14 +761,14 @@ const Video = struct {
             if (!self.announced and self.ticks > 1000) self.failed = true;
             if (self.failed) {
                 self.timer = 0;
-                self.callback(self.data, null);
+                Request.streamReady(self.session, null);
                 return false;
             }
             if (!self.announced and self.node != null) {
                 const node = self.node.?.global_id.load(.acquire);
                 if (node != spa.PW_ID_ANY) {
                     self.announced = true;
-                    self.callback(self.data, node);
+                    Request.streamReady(self.session, node);
                 }
             }
             if (self.announced and self.ticks % (if (state == .streaming) @as(u32, 3) else @as(u32, 100)) == 0) {

@@ -206,8 +206,8 @@ pub const MainLoop = struct {
         return @ptrCast(@alignCast(value));
     }
 
-    pub fn setShared(self: *MainLoop, comptime key: []const u8, value: *anyopaque) error{OutOfMemory}!void {
-        try self.shared.put(self.allocator, key, value);
+    pub fn setShared(self: *MainLoop, comptime key: []const u8, value: anytype) error{OutOfMemory}!void {
+        try self.shared.put(self.allocator, key, @ptrCast(value));
     }
 
     pub fn removeShared(self: *MainLoop, comptime key: []const u8) void {

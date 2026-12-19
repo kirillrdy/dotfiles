@@ -47,8 +47,7 @@ pub const FrameCapture = struct {
     done: bool = false,
     failed: bool = false,
     y_invert: bool = false,
-    finished: ?*const fn (?*anyopaque) void = null,
-    finished_context: ?*anyopaque = null,
+    owner: ?*@import("desktop-portal-capture.zig").Capture = null,
     reported: bool = false,
 
     pub fn start(self: *FrameCapture, client: *const native.Client, output: wl.wl_output, paint_cursors: bool) !void {
@@ -91,7 +90,7 @@ pub const FrameCapture = struct {
     fn report(self: *FrameCapture) void {
         if (self.reported or !(self.done or self.failed)) return;
         self.reported = true;
-        if (self.finished) |callback| callback(self.finished_context);
+        if (self.owner) |owner| owner.finished();
     }
 
     fn sessionEvent(self: *FrameCapture, session: wl.ext_image_copy_capture_session_v1, event: wl.ext_image_copy_capture_session_v1.Event) void {

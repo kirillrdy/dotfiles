@@ -44,15 +44,14 @@ pub const Scanout = struct {
     planes: [4]kms.PlaneLayout = @splat(.{ .offset = 0, .stride = 0 }),
     plane_count: usize = 0,
     framebuffer: u32 = 0,
-    release: ?*const fn (?*anyopaque, u32) void = null,
-    context: ?*anyopaque = null,
+    card: ?*kms.Card = null,
 
     pub fn shared(self: *const Scanout) kms.SharedBuffer {
         return .{ .fd = self.fd, .width = self.width, .height = self.height, .format = format_xrgb8888, .modifier = self.modifier, .planes = self.planes[0..self.plane_count] };
     }
 
     fn deinit(self: *Scanout, io: std.Io) void {
-        if (self.framebuffer != 0) if (self.release) |release| release(self.context, self.framebuffer);
+        if (self.framebuffer != 0) if (self.card) |card| card.removeFramebuffer(self.framebuffer);
         if (self.fd >= 0) std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, io);
         self.* = .{};
     }

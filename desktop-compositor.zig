@@ -5428,14 +5428,8 @@ pub const Drm = struct {
             std.log.warn("compositor: the display rejected a {d}x{d} buffer with layout {x}", .{ scanout.width, scanout.height, scanout.modifier });
             return null;
         };
-        scanout.release = releaseFramebuffer;
-        scanout.context = self.card;
+        scanout.card = self.card;
         return scanout.framebuffer;
-    }
-
-    fn releaseFramebuffer(context: ?*anyopaque, framebuffer_id: u32) void {
-        const card: *kms.Card = @ptrCast(@alignCast(context orelse return));
-        card.removeFramebuffer(framebuffer_id);
     }
 
     fn updateCursor(self: *Drm) void {

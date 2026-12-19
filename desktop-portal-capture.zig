@@ -38,7 +38,7 @@ pub const Capture = struct {
         const target = for (self.client.outputs.items) |item| {
             if (std.mem.eql(u8, std.mem.sliceTo(&item.label, 0), name)) break item;
         } else return error.OutputUnavailable;
-        self.frame = .{ .io = self.client.io, .shm = self.client.shm.?, .finished = mainloop.erase(finished), .finished_context = self };
+        self.frame = .{ .io = self.client.io, .shm = self.client.shm.?, .owner = self };
         try self.frame.?.start(self.client, target.proxy, cursor);
         self.client.flush();
         if (self.client.failed) return error.CaptureFailed;
@@ -62,7 +62,7 @@ pub const Capture = struct {
         self.loop.cancel(&self.complete_idle);
         self.callback(self.data, null);
     }
-    fn finished(self: *Capture) void {
+    pub fn finished(self: *Capture) void {
         self.loop.later(&self.complete_idle, self, complete);
     }
     fn complete(self: *Capture) void {
