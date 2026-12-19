@@ -731,7 +731,7 @@ pub const ComposeTable = struct {
 
         fn lookup(self: Context, allocator: std.mem.Allocator, registry: []const u8, name: []const u8, right_to_left: bool) ?[]const u8 {
             const path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ self.locale_dir, registry }) catch return null;
-            const data = readAll(allocator, self.io, path) orelse return null;
+            const data = std.Io.Dir.cwd().readFileAlloc(self.io, path, allocator, .limited(8 * 1024 * 1024)) catch return null;
             var lines = std.mem.splitScalar(u8, data, '\n');
             while (lines.next()) |raw| {
                 const line = std.mem.trim(u8, raw, " \t\r");
@@ -749,14 +749,10 @@ pub const ComposeTable = struct {
         }
     };
 
-    fn readAll(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?[]const u8 {
-        return std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(8 * 1024 * 1024)) catch null;
-    }
-
     fn readFile(self: *ComposeTable, path: []const u8, context: Context, depth: u32) bool {
         if (depth > 8) return false;
         const gpa = self.arena.child_allocator;
-        const data = readAll(gpa, context.io, path) orelse return false;
+        const data = std.Io.Dir.cwd().readFileAlloc(context.io, path, gpa, .limited(8 * 1024 * 1024)) catch return false;
         defer gpa.free(data);
         self.parse(data, context, depth) catch return false;
         return true;

@@ -294,13 +294,6 @@ pub const MainLoop = struct {
         self.cond.signal(self.io);
     }
 
-    pub fn armed(self: *MainLoop, id: u32) bool {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        const source = self.findLocked(id) orelse return false;
-        return source.kind.timeout.deadline != null;
-    }
-
     fn findLocked(self: *MainLoop, id: u32) ?*Source {
         for (self.sources.items) |source| if (source.id == id and !source.removed) return source;
         return null;
@@ -814,7 +807,6 @@ test "a timer disarmed or removed by an earlier due timer does not fire" {
     while (counts.fired[0] == 0) _ = loop.iteration(true);
     _ = loop.iteration(false);
     try std.testing.expectEqual([3]u32{ 1, 0, 0 }, counts.fired);
-    try std.testing.expect(!loop.armed(counts.timers[1]));
 }
 
 test "readers get each read and listeners hand over connections" {

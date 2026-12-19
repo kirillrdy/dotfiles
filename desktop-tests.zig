@@ -188,6 +188,7 @@ test {
     _ = @import("desktop-paths.zig");
     _ = @import("desktop-users.zig");
     _ = @import("desktop-appinfo.zig");
+    _ = @import("desktop-keyfile.zig");
     _ = @import("desktop-mime.zig");
     _ = @import("desktop-greeter-view.zig");
     _ = @import("desktop-greeter.zig");

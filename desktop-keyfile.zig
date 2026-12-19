@@ -83,3 +83,25 @@ pub const KeyFile = struct {
         return std.mem.tokenizeScalar(u8, self.string(group, key) orelse "", ';');
     }
 };
+
+test "key files keep the last value per key and split lists" {
+    const allocator = std.testing.allocator;
+    var file = try KeyFile.parse(allocator,
+        \\# comment
+        \\[Desktop Entry]
+        \\Name = Files
+        \\OnlyShowIn=GNOME;;KDE;
+        \\Terminal=true
+        \\Name=Files Again
+        \\[Other]
+        \\Name=Ignored
+    );
+    defer file.deinit();
+    try std.testing.expectEqualStrings("Files Again", file.string("Desktop Entry", "Name").?);
+    try std.testing.expect(file.boolean("Desktop Entry", "Terminal"));
+    var show = file.list("Desktop Entry", "OnlyShowIn");
+    try std.testing.expectEqualStrings("GNOME", show.next().?);
+    try std.testing.expectEqualStrings("KDE", show.next().?);
+    try std.testing.expectEqual(null, show.next());
+    try std.testing.expectError(error.InvalidKeyFile, KeyFile.parse(allocator, "[Desktop Entry]\nno equals\n"));
+}

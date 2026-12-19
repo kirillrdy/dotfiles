@@ -243,7 +243,7 @@ fn reapDetached(ptr: *anyopaque) bool {
     return (linux.errno(rc) == .SUCCESS and rc == 0) or linux.errno(rc) == .INTR;
 }
 
-pub fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, loop: ?*mainloop.MainLoop, args: []const []const u8) SpawnError!void {
+pub fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const []const u8) SpawnError!void {
     const child = std.process.spawn(io, .{
         .argv = args,
         .environ_map = environ,
@@ -254,11 +254,11 @@ pub fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, loop: 
         error.OutOfMemory => error.OutOfMemory,
         else => error.SpawnFailed,
     };
-    if (loop) |l| if (child.id) |pid| {
+    if (child.id) |pid| {
         const ptr: *anyopaque = @ptrFromInt(@as(usize, @intCast(pid)));
-        const id = l.signal(.CHLD, ptr, reapDetached);
-        if (!reapDetached(ptr)) _ = l.remove(id);
-    };
+        const id = loop.signal(.CHLD, ptr, reapDetached);
+        if (!reapDetached(ptr)) _ = loop.remove(id);
+    }
 }
 
 test "Exec lines split on whitespace and double quotes" {
@@ -275,9 +275,11 @@ test "detached programs report exec failures" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var environ = try std.testing.environ.createMap(std.testing.allocator);
     defer environ.deinit();
-    try spawnDetached(std.testing.io, &environ, null, &.{ "true", "argument" });
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, null, &.{"/nonexistent/program"}));
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, null, &.{"desktop-missing-program"}));
+    var loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer loop.deinit();
+    try spawnDetached(std.testing.io, &environ, &loop, &.{ "true", "argument" });
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, &loop, &.{"/nonexistent/program"}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, &loop, &.{"desktop-missing-program"}));
 }
 
 /// Free the result with `freeStrings`.
@@ -545,27 +547,15 @@ pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem
     try app.launch(gpa, io, environ, loop, &.{uri});
 }
 
-test "key files and locales" {
+test "localized names pick the most specific locale variant" {
     const allocator = std.testing.allocator;
     var file = try KeyFile.parse(allocator,
-        \\# comment
         \\[Desktop Entry]
-        \\Name = Files
+        \\Name=Files
         \\Name[de]=Dateien
         \\Name[de_DE@euro]=Dateien (Euro)
-        \\OnlyShowIn=GNOME;;KDE;
-        \\Terminal=true
-        \\Name=Files Again
-        \\[Other]
-        \\Name=Ignored
     );
     defer file.deinit();
-    try std.testing.expectEqualStrings("Files Again", file.string("Desktop Entry", "Name").?);
-    try std.testing.expect(file.boolean("Desktop Entry", "Terminal"));
-    var show = file.list("Desktop Entry", "OnlyShowIn");
-    try std.testing.expectEqualStrings("GNOME", show.next().?);
-    try std.testing.expectEqualStrings("KDE", show.next().?);
-    try std.testing.expectEqual(null, show.next());
     var languages: std.ArrayList([]const u8) = .empty;
     defer {
         for (languages.items) |language| allocator.free(language);
@@ -576,7 +566,6 @@ test "key files and locales" {
     try std.testing.expectEqualStrings("de_DE@euro", languages.items[1]);
     try std.testing.expectEqualStrings("de", languages.items[languages.items.len - 1]);
     try std.testing.expectEqualStrings("Dateien (Euro)", file.localeString("Desktop Entry", "Name", languages.items).?);
-    try std.testing.expectError(error.InvalidKeyFile, KeyFile.parse(allocator, "[Desktop Entry]\nno equals\n"));
 }
 
 test "Exec field codes expand like GIO" {
