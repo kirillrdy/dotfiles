@@ -244,7 +244,6 @@ pub const Request = struct {
     interface: []const u8,
     method: []const u8,
     session_handle: ?[]const u8 = null,
-    activation: ?*appinfo.Activation = null,
     inhibit_bus: ?*dbus.Source = null,
     inhibit_serial: u32 = 0,
     registration: u32 = 0,
@@ -298,11 +297,6 @@ pub const Request = struct {
             self.server.connection.unregister(self.registration);
             self.registration = 0;
         }
-        if (self.activation) |pending| {
-            self.activation = null;
-            pending.cancel();
-            return self.destroy();
-        }
         if (self.inhibit_bus) |source| {
             if (self.inhibit_serial != 0) source.connection.cancel(self.inhibit_serial);
             self.inhibit_serial = 0;
@@ -330,7 +324,6 @@ pub const Request = struct {
         const had_idle = self.inhibit_idle;
         self.inhibit_idle = false;
         self.server.loop.cancel(&self.idle);
-        if (self.activation) |pending| pending.cancel();
         if (self.inhibit_bus) |source| {
             if (self.inhibit_serial != 0) source.connection.cancel(self.inhibit_serial);
             dbus.release(source);
@@ -434,7 +427,6 @@ pub const Request = struct {
         self.destroy();
     }
     fn uriFinished(self: *Request, ok: bool) void {
-        self.activation = null;
         defer self.destroy();
         self.respond(if (ok) 0 else 2, portal_options.empty);
     }
@@ -535,7 +527,7 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         uri = built;
     }
     replyHandle(server, message, request.handle);
-    appinfo.launchDefaultForUri(server.environ, server.allocator, server.resources, server.loop, uri, .{ .activation = &request.activation }, mainloop.erase(Request.uriFinished), request) catch Request.uriFinished(request, false);
+    appinfo.launchDefaultForUri(server.environ, server.allocator, server.resources, server.loop, uri, .{}, mainloop.erase(Request.uriFinished), request) catch Request.uriFinished(request, false);
 }
 fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
     const flags = args[1].uint32;

@@ -2,7 +2,7 @@
 //! of GIO's GDesktopAppInfo: the application
 //! directories and desktop file IDs, GKeyFile parsing with localized keys,
 //! visibility rules, Exec field codes and command-line parsing, and launching
-//! either by executing the command or by D-Bus activation.
+//! by executing the command.
 //!
 //! Applications are kept in a single list owned by `Resources` and borrowed
 //! by callers.
@@ -23,9 +23,6 @@ pub const App = struct {
     exec: ?[]const u8 = null,
     path: ?[]const u8 = null,
     terminal: bool = false,
-    no_display: bool = false,
-    hidden: bool = false,
-    dbus_activatable: bool = false,
     mime_types: []const []const u8 = &.{},
 
     pub fn destroy(self: *App) void {
@@ -71,9 +68,6 @@ pub const App = struct {
         if (file.string(group, "Icon")) |value| self.icon = try gpa.dupe(u8, iconName(value));
         self.path = if (file.string(group, "Path")) |value| try gpa.dupe(u8, value) else null;
         self.terminal = file.boolean(group, "Terminal");
-        self.no_display = file.boolean(group, "NoDisplay");
-        self.hidden = file.boolean(group, "Hidden");
-        self.dbus_activatable = file.boolean(group, "DBusActivatable");
         self.mime_types = try dupeList(gpa, file.list(group, "MimeType"));
         return self;
     }
@@ -142,7 +136,6 @@ pub const App = struct {
     }
 
     pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
-        if (self.dbus_activatable) if (busName(self.id)) |name| return activate(gpa, io, environ, loop, name, options, done, context);
         const directory = if (self.path) |value| (if (value.len > 0) value else null) else null;
         const launched_file = if (self.filename) |filename| try std.fmt.allocPrint(gpa, "GIO_LAUNCHED_DESKTOP_FILE={s}", .{filename}) else null;
         defer if (launched_file) |value| gpa.free(value);
@@ -183,34 +176,9 @@ pub fn freeArgv(allocator: std.mem.Allocator, argv: []const []u8) void {
 
 const LaunchOptions = struct {
     uris: []const []const u8 = &.{},
-    activation: ?*?*Activation = null,
 };
 
 pub const Done = *const fn (?*anyopaque, bool) void;
-
-pub const Activation = struct {
-    allocator: std.mem.Allocator,
-    source: *@import("dbus").Source,
-    serial: u32 = 0,
-    done: ?Done,
-    context: ?*anyopaque,
-
-    pub fn cancel(self: *Activation) void {
-        if (self.serial != 0) self.source.connection.cancel(self.serial);
-        @import("dbus").release(self.source);
-        self.allocator.destroy(self);
-    }
-
-    fn replied(self: *Activation, reply: @import("dbus").Reply) void {
-        const done = self.done;
-        const context = self.context;
-        @import("dbus").release(self.source);
-        self.allocator.destroy(self);
-        if (done) |callback| {
-            callback(context, reply == .ok);
-        } else if (reply != .ok) std.log.warn("D-Bus activation failed: {s}", .{reply.failed.text});
-    }
-};
 
 const Completion = struct {
     allocator: std.mem.Allocator,
@@ -233,48 +201,6 @@ const Completion = struct {
         return false;
     }
 };
-
-fn busName(id: []const u8) ?[]const u8 {
-    if (!std.mem.endsWith(u8, id, ".desktop")) return null;
-    const name = id[0 .. id.len - ".desktop".len];
-    if (name.len == 0 or name.len > 255 or std.mem.indexOfScalar(u8, name, '.') == null) return null;
-    var elements = std.mem.splitScalar(u8, name, '.');
-    while (elements.next()) |element| {
-        if (element.len == 0 or std.ascii.isDigit(element[0])) return null;
-        for (element) |byte| if (!(std.ascii.isAlphanumeric(byte) or byte == '_' or byte == '-')) return null;
-    }
-    return name;
-}
-
-fn activate(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
-    const dbus = @import("dbus");
-    const object = try gpa.alloc(u8, name.len + 1);
-    defer gpa.free(object);
-    object[0] = '/';
-    for (name, object[1..]) |byte, *out| out.* = switch (byte) {
-        '.' => '/',
-        '-' => '_',
-        else => byte,
-    };
-    const platform_data: dbus.Properties = .{ .entries = &.{} };
-    const target: dbus.Connection.Call = .{ .destination = name, .path = object, .interface = "org.freedesktop.Application", .member = if (options.uris.len > 0) "Open" else "Activate" };
-    const source = dbus.acquire(gpa, io, environ, loop, .session) catch {
-        if (done) |callback| Completion.later(gpa, loop, callback, context, false);
-        return;
-    };
-    const pending = try gpa.create(Activation);
-    pending.* = .{ .allocator = gpa, .source = source, .done = done, .context = context };
-    pending.serial = (if (options.uris.len > 0)
-        source.connection.call(target, .{ options.uris, platform_data }, 25000, mainloop.erase(Activation.replied), pending)
-    else
-        source.connection.call(target, .{platform_data}, 25000, mainloop.erase(Activation.replied), pending)) catch {
-        dbus.release(source);
-        gpa.destroy(pending);
-        if (done) |callback| Completion.later(gpa, loop, callback, context, false);
-        return;
-    };
-    if (options.activation) |slot| slot.* = pending;
-}
 
 fn iconName(value: []const u8) []const u8 {
     if (std.fs.path.isAbsolute(value)) return value;
@@ -508,10 +434,6 @@ fn collect(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Envir
         const data = paths.readFile(gpa, io, full, 1 << 20) catch continue;
         defer gpa.free(data);
         const app = try App.parse(gpa, io, environ, data, id, full) orelse continue;
-        if (app.hidden) {
-            app.destroy();
-            continue;
-        }
         apps.append(gpa, app) catch |err| {
             app.destroy();
             return err;

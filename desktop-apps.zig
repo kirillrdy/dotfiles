@@ -96,7 +96,6 @@ pub const Launcher = struct {
         try self.load();
     }
     pub fn add(self: *Launcher, info: *App) !void {
-        if (info.no_display) return;
         const item = try self.allocator.create(Entry);
         errdefer self.allocator.destroy(item);
         const folded = try std.ascii.allocLowerString(self.allocator, info.name);
