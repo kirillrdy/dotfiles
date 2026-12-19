@@ -540,11 +540,13 @@ pub fn send(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proces
         io: std.Io,
         environ: *const std.process.Environ.Map,
         loop: *mainloop.MainLoop,
-        arena: std.heap.ArenaAllocator,
         note: Note,
         fn run(self: *@This()) bool {
             defer {
-                self.arena.deinit();
+                self.allocator.free(self.note.body);
+                self.allocator.free(self.note.summary);
+                self.allocator.free(self.note.icon);
+                self.allocator.free(self.note.app);
                 self.allocator.destroy(self);
             }
             if (self.loop.getShared(Service, Service.shared_key)) |service| {
@@ -555,15 +557,29 @@ pub fn send(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proces
             return false;
         }
     };
-    const posted = allocator.create(Posted) catch return;
-    posted.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .arena = .init(allocator), .note = undefined };
-    const copy = posted.arena.allocator();
-    posted.note = .{
-        .app = copy.dupe(u8, note.app) catch "",
-        .icon = copy.dupe(u8, note.icon) catch "",
-        .summary = copy.dupe(u8, note.summary) catch "",
-        .body = copy.dupe(u8, note.body) catch "",
-        .urgency = note.urgency,
+    const app = allocator.dupe(u8, note.app) catch return;
+    const icon = allocator.dupe(u8, note.icon) catch {
+        allocator.free(app);
+        return;
     };
+    const summary = allocator.dupe(u8, note.summary) catch {
+        allocator.free(icon);
+        allocator.free(app);
+        return;
+    };
+    const body = allocator.dupe(u8, note.body) catch {
+        allocator.free(summary);
+        allocator.free(icon);
+        allocator.free(app);
+        return;
+    };
+    const posted = allocator.create(Posted) catch {
+        allocator.free(body);
+        allocator.free(summary);
+        allocator.free(icon);
+        allocator.free(app);
+        return;
+    };
+    posted.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .note = .{ .app = app, .icon = icon, .summary = summary, .body = body, .urgency = note.urgency } };
     _ = loop.idle(posted, Posted.run);
 }
