@@ -315,7 +315,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a command that cannot start is reported"):
         # Super+Return runs a terminal this machine does not have.
         machine.send_key("meta_l-ret")
-        machine.wait_until_succeeds(journal("Terminal: Failed to execute child process “ghostty”"), timeout=timedelta(seconds=10))
+        machine.wait_until_succeeds(journal("Terminal: FileNotFound"), timeout=timedelta(seconds=10))
         machine.sleep(1)
         machine.screenshot("desktop-command-failed")
 

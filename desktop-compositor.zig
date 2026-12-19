@@ -3781,7 +3781,10 @@ const Compositor = struct {
         }
         if (mods.logo) {
             switch (sym) {
-                keysyms.Return => @import("desktop-command.zig").launch(self.allocator, self.io, self.environ, self.loop, "Terminal", &.{"ghostty"}),
+                keysyms.Return => @import("desktop-command.zig").launch(self.allocator, self.io, self.environ, self.loop, "Terminal", &.{"ghostty"}) catch |err| {
+                    std.log.err("Terminal: {s}", .{@errorName(err)});
+                    @import("desktop-notifications.zig").send(self.allocator, self.io, self.environ, self.loop, .{ .app = "Desktop", .icon = "dialog-error-symbolic", .summary = "Desktop command failed", .body = @errorName(err) });
+                },
                 keysyms.d, keysyms.a => Session.post(self.loop, .openOverview, .{}),
                 keysyms.l => Session.post(self.loop, .lockScreen, .{}),
                 keysyms.period => Session.post(self.loop, .toggleEmoji, .{}),

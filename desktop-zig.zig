@@ -137,7 +137,10 @@ pub const Session = struct {
                 const session = self.loop.getShared(Session, Session.shared_key) orelse return false;
                 if (session.stopping or !session.serving) return false;
                 const result = @call(.auto, @field(Session, name), .{session} ++ self.args);
-                if (@typeInfo(@TypeOf(result)) == .error_union) result catch |err| commands.report(session.allocator, session.io, session.environ, session.loop, name, @errorName(err));
+                if (@typeInfo(@TypeOf(result)) == .error_union) result catch |err| {
+                    std.log.err("{s}: {s}", .{ name, @errorName(err) });
+                    notifications.send(session.allocator, session.io, session.environ, session.loop, .{ .app = "Desktop", .icon = "dialog-error-symbolic", .summary = "Desktop command failed", .body = @errorName(err) });
+                };
                 return false;
             }
         };
@@ -377,7 +380,6 @@ const screenshot = @import("desktop-screenshot.zig");
 const emoji = @import("desktop-emoji.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const auth_dialog = @import("desktop-auth-dialog.zig");
-const commands = @import("desktop-command.zig");
 
 const collectors = struct {
     const data = @import("desktop-panel-data.zig");
