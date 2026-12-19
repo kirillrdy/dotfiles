@@ -6,8 +6,6 @@ const std = @import("std");
 const linux = std.os.linux;
 const compositor = @import("desktop-compositor.zig");
 
-pub const Error = error{ DrmFailed, NoDisplays, OutOfMemory };
-
 pub const ModeInfo = extern struct {
     clock: u32 = 0,
     hdisplay: u16 = 0,
@@ -442,7 +440,7 @@ const Dumb = struct {
     memory: ?[*]u8 = null,
     size: usize = 0,
 
-    fn create(fd: i32, width: u32, height: u32, format: u32) Error!Dumb {
+    fn create(fd: i32, width: u32, height: u32, format: u32) !Dumb {
         var request: CreateDumb = .{ .width = width, .height = height, .bpp = 32 };
         if (!call(fd, ioctl.create_dumb, &request)) return error.DrmFailed;
         var self: Dumb = .{ .handle = request.handle, .pitch = request.pitch, .size = @intCast(request.size) };
@@ -731,7 +729,7 @@ pub const Card = struct {
         return &self.cursors[self.cursor_front];
     }
 
-    pub fn init(allocator: std.mem.Allocator, fd: i32) Error!*Card {
+    pub fn init(allocator: std.mem.Allocator, fd: i32) !*Card {
         var cap: GetCap = .{ .capability = cap_dumb_buffer };
         if (!call(fd, ioctl.get_cap, &cap) or cap.value == 0) return error.DrmFailed;
         var atomic_cap: SetClientCap = .{ .capability = client_cap_atomic, .value = 1 };
@@ -758,7 +756,7 @@ pub const Card = struct {
         self.allocator.destroy(self);
     }
 
-    pub fn scan(self: *Card, added: *std.ArrayList(*Display)) Error!void {
+    pub fn scan(self: *Card, added: *std.ArrayList(*Display)) !void {
         const allocator = self.allocator;
         var resources: CardResources = .{};
         if (!call(self.fd, ioctl.get_resources, &resources)) return error.DrmFailed;

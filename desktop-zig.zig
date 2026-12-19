@@ -183,10 +183,10 @@ fn command(self: *Session, message: *const dbus.Message) void {
     dispatch(self, args[0]) catch |err| return connection.replyError(message, shell_name ++ ".Error.Failed", @errorName(err)) catch {};
     connection.reply(message, .{}) catch {};
 }
-fn forward(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8) error{ NoSessionBus, SessionNotRunning }!void {
-    const connection = dbus.Connection.open(allocator, io, environ, .session) catch return error.NoSessionBus;
+fn forward(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8) !void {
+    const connection = try dbus.Connection.open(allocator, io, environ, .session);
     defer connection.close();
-    const result = connection.callBlockingRaw(.{ .destination = shell_name, .path = shell_path, .interface = shell_name, .member = "Command", .no_auto_start = true }, .{args}, 120000) catch return error.NoSessionBus;
+    const result = try connection.callBlockingRaw(.{ .destination = shell_name, .path = shell_path, .interface = shell_name, .member = "Command", .no_auto_start = true }, .{args}, 120000);
     defer result.deinit();
     const reply = result.message();
     if (reply.kind != .@"error") return;
@@ -277,7 +277,7 @@ pub fn main(init: std.process.Init) !void {
             var buffers = [_][]u8{password[length..]};
             length += std.Io.File.stdin().readStreaming(io, &buffers) catch |err| switch (err) {
                 error.EndOfStream => break,
-                else => return error.ReadPassword,
+                else => |e| return e,
             };
         }
         if (length == 0 or length > 4096) return error.InvalidPassword;

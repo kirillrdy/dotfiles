@@ -60,8 +60,8 @@ const Lines = struct {
     reader: std.Io.File.Reader,
     buffer: [4096]u8 = undefined,
 
-    fn open(io: std.Io, path: []const u8) error{Unavailable}!Lines {
-        const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return error.Unavailable;
+    fn open(io: std.Io, path: []const u8) !Lines {
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
         return .{ .reader = file.readerStreaming(io, &.{}) };
     }
 
@@ -95,11 +95,11 @@ pub const Iterator = struct {
     }
 };
 
-fn iterateFile(io: std.Io, path: []const u8) error{Unavailable}!Iterator {
+fn iterateFile(io: std.Io, path: []const u8) !Iterator {
     return .{ .lines = try Lines.open(io, path) };
 }
 
-pub fn iterate(io: std.Io) error{Unavailable}!Iterator {
+pub fn iterate(io: std.Io) !Iterator {
     return iterateFile(io, passwd_path);
 }
 
@@ -128,7 +128,7 @@ pub fn byId(io: std.Io, uid: linux.uid_t) ?User {
 
 const max_groups = 1024;
 
-pub fn setIdentity(io: std.Io, user: []const u8, uid: linux.uid_t, gid: linux.gid_t) error{ SetGroupsFailed, SetIdFailed }!void {
+pub fn setIdentity(io: std.Io, user: []const u8, uid: linux.uid_t, gid: linux.gid_t) !void {
     var buffer: [max_groups]linux.gid_t = undefined;
     buffer[0] = gid;
     var count: usize = 1;

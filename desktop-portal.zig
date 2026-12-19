@@ -141,7 +141,7 @@ const Server = struct {
         if (std.Io.Dir.cwd().openFile(io, flatpak, .{})) |file| {
             file.close(io);
             return error.SandboxedClientUnsupported;
-        } else |err| if (err != error.FileNotFound) return error.CannotIdentifyClient;
+        } else |err| if (err != error.FileNotFound) return err;
         const environ = try std.fmt.bufPrint(&buffer, "/proc/{d}/environ", .{pid});
         const contents = try @import("desktop-paths.zig").readFile(self.allocator, io, environ, 1 << 20);
         defer self.allocator.free(contents);

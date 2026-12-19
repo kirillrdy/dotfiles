@@ -27,7 +27,7 @@ pub const Scanner = struct {
     xml: []const u8,
     position: usize = 0,
 
-    pub fn next(self: *Scanner) error{InvalidXml}!?Tag {
+    pub fn next(self: *Scanner) !?Tag {
         const xml = self.xml;
         while (std.mem.indexOfScalarPos(u8, xml, self.position, '<')) |start| {
             const terminator = if (std.mem.startsWith(u8, xml[start..], "<!--")) "-->" else if (std.mem.startsWith(u8, xml[start..], "<![CDATA[")) "]]>" else ">";

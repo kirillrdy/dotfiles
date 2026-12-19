@@ -192,8 +192,8 @@ pub const Launcher = struct {
         info.launch(self.allocator, self.io, self.environ, self.loop, null) catch |err| {
             var buffer: [512]u8 = undefined;
             const reason: []const u8 = switch (err) {
-                error.FileNotFound => "No such file or directory",
-                error.AccessDenied => "Permission denied",
+                error.FileNotFound, error.NotDir => "No such file or directory",
+                error.AccessDenied, error.PermissionDenied => "Permission denied",
                 error.EmptyCommand, error.MissingCommand => "Invalid command line",
                 else => @errorName(err),
             };

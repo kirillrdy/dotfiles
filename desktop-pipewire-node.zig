@@ -275,10 +275,7 @@ pub const Node = struct {
                         self.connection.accept(result.data_len, control[0..result.control_len], result.control_truncated) catch {};
                     } else |_| {}
                 };
-                return switch (err) {
-                    error.Canceled => error.Canceled,
-                    else => error.IoFailed,
-                };
+                return err;
             };
             batch.cancel(self.io);
             var woke: usize = 0;
@@ -286,7 +283,7 @@ pub const Node = struct {
             var cycle = false;
             while (batch.next()) |completion| switch (@as(Wait, @fromBackingInt(@intCast(completion.index)))) {
                 .wake => woke = completion.result.file_read_streaming catch 0,
-                .connection => read = completion.result.net_read catch return error.IoFailed,
+                .connection => read = try completion.result.net_read,
                 .cycle => cycle = (completion.result.file_read_streaming catch 0) == 8,
             };
             if (read) |result| try self.connection.accept(result.data_len, control[0..result.control_len], result.control_truncated);

@@ -17,8 +17,6 @@ const linux = std.os.linux;
 const vk = @import("vulkan");
 const kms = @import("desktop-drm.zig");
 
-pub const Error = error{ NoVulkan, NoDevice, NoShaders, NoSurface, OutOfMemory };
-
 pub const FormatModifier = extern struct { format: u32, pad: u32 = 0, modifier: u64 };
 pub const modifier_invalid = kms.modifier_invalid;
 const modifier_linear: u64 = 0;
@@ -218,7 +216,7 @@ pub const Renderer = struct {
     name_buffer: [vk.VK_MAX_PHYSICAL_DEVICE_NAME_SIZE]u8 = undefined,
     name_len: usize = 0,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, card_fd: ?i32) Error!*Renderer {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, card_fd: ?i32) !*Renderer {
         const application: vk.VkApplicationInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "desktop-zig", .apiVersion = vk.VK_API_VERSION_1_3 };
         const instance_info: vk.VkInstanceCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &application };
         var instance: vk.VkInstance = null;
@@ -375,7 +373,7 @@ pub const Renderer = struct {
         };
     }
 
-    fn createDevice(self: *Renderer, extensions: Extensions) Error!void {
+    fn createDevice(self: *Renderer, extensions: Extensions) !void {
         var names: [6][*:0]const u8 = undefined;
         var count: u32 = 0;
         if (extensions.dmabuf) for ([_][*:0]const u8{ "VK_EXT_external_memory_dma_buf", "VK_KHR_external_memory_fd", "VK_EXT_image_drm_format_modifier" }) |extension| {
@@ -428,14 +426,14 @@ pub const Renderer = struct {
         }
     }
 
-    fn shaderModule(self: *Renderer, code: []align(4) const u8) Error!vk.VkShaderModule {
+    fn shaderModule(self: *Renderer, code: []align(4) const u8) !vk.VkShaderModule {
         const info: vk.VkShaderModuleCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = code.len, .pCode = @ptrCast(code.ptr) };
         var module: vk.VkShaderModule = null;
         if (vk.vkCreateShaderModule(self.device, &info, null, &module) != vk.VK_SUCCESS) return error.NoShaders;
         return module;
     }
 
-    fn createPipelines(self: *Renderer) Error!void {
+    fn createPipelines(self: *Renderer) !void {
         const device = self.device;
         const sampler_info: vk.VkSamplerCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -529,7 +527,7 @@ pub const Renderer = struct {
         }
     }
 
-    fn createFrames(self: *Renderer) Error!void {
+    fn createFrames(self: *Renderer) !void {
         const pool_info: vk.VkCommandPoolCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
             .flags = vk.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
@@ -1344,7 +1342,7 @@ pub const Renderer = struct {
         return scanout;
     }
 
-    pub fn createTarget(self: *Renderer, width: u32, height: u32, modifiers: []const u64, card_buffers: bool) Error!*Target {
+    pub fn createTarget(self: *Renderer, width: u32, height: u32, modifiers: []const u64, card_buffers: bool) !*Target {
         const card = self.card orelse return error.NoSurface;
         if (!self.dmabufs) return error.NoSurface;
         if (!self.card_device or card_buffers) {
@@ -1359,7 +1357,7 @@ pub const Renderer = struct {
             }
             return target;
         }
-        const drawable = self.formatModifiers(self.allocator, target_format, vk.VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT, vk.VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) catch return error.OutOfMemory;
+        const drawable = try self.formatModifiers(self.allocator, target_format, vk.VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT, vk.VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT);
         defer self.allocator.free(drawable);
         var wanted: [64]u64 = undefined;
         var count: usize = 0;
@@ -1393,7 +1391,7 @@ pub const Renderer = struct {
         return target;
     }
 
-    fn allocateScanout(self: *Renderer, width: u32, height: u32, modifiers: []const u64, drawable: []const ModifierInfo, slot: *Slot) Error!void {
+    fn allocateScanout(self: *Renderer, width: u32, height: u32, modifiers: []const u64, drawable: []const ModifierInfo, slot: *Slot) !void {
         if (modifiers.len == 0) return error.NoSurface;
         const image = try self.allocator.create(Image);
         image.* = .{ .width = width, .height = height };
@@ -1468,7 +1466,7 @@ pub const Renderer = struct {
         return null;
     }
 
-    fn adoptScanout(self: *Renderer, fd: i32, width: u32, height: u32, stride: u32, modifier: u64, slot: *Slot) Error!void {
+    fn adoptScanout(self: *Renderer, fd: i32, width: u32, height: u32, stride: u32, modifier: u64, slot: *Slot) !void {
         var scanout: Scanout = .{ .fd = fd, .width = width, .height = height, .modifier = modifier, .plane_count = 1 };
         scanout.planes[0] = .{ .offset = 0, .stride = stride };
         const planes = [_]Plane{.{ .fd = fd, .offset = 0, .stride = stride, .modifier = modifier }};
@@ -1479,7 +1477,7 @@ pub const Renderer = struct {
         slot.scanout = scanout;
     }
 
-    pub fn createOffscreen(self: *Renderer, width: u32, height: u32) Error!*Target {
+    pub fn createOffscreen(self: *Renderer, width: u32, height: u32) !*Target {
         const image = self.createImage(width, height, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT) orelse return error.NoSurface;
         const target = self.allocator.create(Target) catch {
             self.destroyImage(image);

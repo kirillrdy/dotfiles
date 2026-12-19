@@ -176,8 +176,6 @@ fn appendArg(allocator: std.mem.Allocator, args: *std.ArrayList([]u8), value: []
     args.appendAssumeCapacity(try allocator.dupe(u8, value));
 }
 
-const SpawnError = error{ FileNotFound, AccessDenied, SpawnFailed, OutOfMemory };
-
 fn reapDetached(ptr: *anyopaque) bool {
     const pid: linux.pid_t = @intCast(@intFromPtr(ptr));
     var status: i32 = 0;
@@ -185,17 +183,12 @@ fn reapDetached(ptr: *anyopaque) bool {
     return (linux.errno(rc) == .SUCCESS and rc == 0) or linux.errno(rc) == .INTR;
 }
 
-pub fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const []const u8) SpawnError!void {
-    const child = std.process.spawn(io, .{
+pub fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const []const u8) !void {
+    const child = try std.process.spawn(io, .{
         .argv = args,
         .environ_map = environ,
         .pgid = 0,
-    }) catch |err| return switch (err) {
-        error.FileNotFound, error.NotDir => error.FileNotFound,
-        error.AccessDenied, error.PermissionDenied => error.AccessDenied,
-        error.OutOfMemory => error.OutOfMemory,
-        else => error.SpawnFailed,
-    };
+    });
     if (child.id) |pid| {
         const ptr: *anyopaque = @ptrFromInt(@as(usize, @intCast(pid)));
         const id = loop.signal(.CHLD, ptr, reapDetached);

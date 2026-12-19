@@ -21,10 +21,7 @@ const root = "/sys/class/backlight";
 fn attribute(io: std.Io, name: []const u8, field: []const u8, buffer: []u8) ![]const u8 {
     var path: [4096]u8 = undefined;
     const file_path = try std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ root, name, field });
-    return @import("desktop-paths.zig").readAttribute(io, file_path, buffer) catch |err| switch (err) {
-        error.FileNotFound, error.OpenFailed => error.BacklightUnavailable,
-        error.ReadFailed, error.ValueTooLong => error.InvalidBacklight,
-    };
+    return @import("desktop-paths.zig").readAttribute(io, file_path, buffer);
 }
 
 fn readDevice(io: std.Io, name: []const u8) !Device {
@@ -40,7 +37,7 @@ fn readDevice(io: std.Io, name: []const u8) !Device {
 }
 
 pub fn read(io: std.Io) !Device {
-    var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return error.NoBacklight;
+    var dir = try std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
     defer dir.close(io);
     var iterator = dir.iterate();
     var selected: ?Device = null;

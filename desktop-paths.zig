@@ -13,7 +13,7 @@ pub const Dirs = struct {
     cache: []const u8,
     runtime: []const u8,
 
-    pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) error{OutOfMemory}!Dirs {
+    pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Dirs {
         const user = @import("desktop-users.zig").byId(io, if (darwin) @import("desktop-darwin.zig").getuid() else linux.getuid());
         const user_home: []const u8 = if (user) |*pw| pw.home() else "";
         const home_dir = try allocator.dupe(u8, nonEmpty(environ, "HOME") orelse if (user_home.len > 0) user_home else "/");
@@ -73,7 +73,7 @@ pub fn isDirectory(io: std.Io, path: []const u8) bool {
 }
 
 pub fn list(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]Listed {
-    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return error.FileNotFound;
+    var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
     defer dir.close(io);
     var entries: std.ArrayList(Listed) = .empty;
     errdefer {
@@ -81,7 +81,7 @@ pub fn list(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]Liste
         entries.deinit(allocator);
     }
     var it = dir.iterate();
-    while (it.next(io) catch return error.ReadFailed) |entry| {
+    while (try it.next(io)) |entry| {
         const kind_value: Kind = switch (entry.kind) {
             .directory => .directory,
             .file => .file,
@@ -96,13 +96,13 @@ pub fn list(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]Liste
 }
 
 /// Reads a whole sysfs attribute, trimmed, without following symlinks.
-pub fn readAttribute(io: std.Io, path: []const u8, buffer: []u8) error{ FileNotFound, OpenFailed, ReadFailed, ValueTooLong }![]const u8 {
-    var file = std.Io.Dir.cwd().openFile(io, path, .{ .follow_symlinks = false }) catch |err| return if (err == error.FileNotFound) error.FileNotFound else error.OpenFailed;
+pub fn readAttribute(io: std.Io, path: []const u8, buffer: []u8) ![]const u8 {
+    var file = try std.Io.Dir.cwd().openFile(io, path, .{ .follow_symlinks = false });
     defer file.close(io);
     var buffers = [_][]u8{buffer};
     const size = file.readStreaming(io, &buffers) catch |err| switch (err) {
         error.EndOfStream => 0,
-        else => return error.ReadFailed,
+        else => |e| return e,
     };
     if (size == buffer.len) return error.ValueTooLong;
     return std.mem.trim(u8, buffer[0..size], " \t\r\n");
@@ -153,14 +153,10 @@ pub fn makeDirectories(io: std.Io, path: []const u8, mode: u32) !void {
 
 /// Reads until end of stream, so it also works for /proc and sysfs files that report size 0.
 pub fn readFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, limit: usize) ![]u8 {
-    var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return error.FileNotFound;
+    var file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
     var reader = file.readerStreaming(io, &.{});
-    return reader.interface.allocRemaining(allocator, .limited(limit + 1)) catch |err| switch (err) {
-        error.StreamTooLong => error.FileTooBig,
-        error.OutOfMemory => error.OutOfMemory,
-        error.ReadFailed => error.ReadFailed,
-    };
+    return reader.interface.allocRemaining(allocator, .limited(limit + 1));
 }
 
 pub fn fileUri(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -258,7 +254,7 @@ test "files, links and directories" {
     const contents = try readFile(allocator, io, path, 1024);
     defer allocator.free(contents);
     try std.testing.expectEqualStrings("hello", contents);
-    try std.testing.expectError(error.FileTooBig, readFile(allocator, io, path, 2));
+    try std.testing.expectError(error.StreamTooLong, readFile(allocator, io, path, 2));
     const stat = try readFile(allocator, io, "/proc/self/stat", 1 << 20);
     defer allocator.free(stat);
     try std.testing.expect(stat.len > 0);

@@ -2,7 +2,6 @@
 const std = @import("std");
 const p = @import("desktop-spa.zig");
 const endian = @import("builtin").cpu.arch.endian();
-pub const Error = error{ InvalidPod, WrongPodType, BufferTooSmall };
 pub fn word(bytes: []const u8) u32 {
     return std.mem.readInt(u32, bytes[0..4], endian);
 }
@@ -11,7 +10,7 @@ pub fn put(bytes: []u8, value: u32) void {
 }
 pub const View = struct {
     bytes: []const u8,
-    pub fn init(bytes: []const u8) Error!View {
+    pub fn init(bytes: []const u8) !View {
         if (bytes.len < 8 or bytes.len > 1024 * 1024) return error.InvalidPod;
         const size: usize = word(bytes);
         if (size > bytes.len - 8) return error.InvalidPod;
@@ -20,26 +19,26 @@ pub const View = struct {
     pub fn kind(self: View) u32 {
         return word(self.bytes[4..]);
     }
-    fn scalar(self: View, expected: u32) Error!u32 {
+    fn scalar(self: View, expected: u32) !u32 {
         if (self.kind() != expected or self.bytes.len != 12) return error.WrongPodType;
         return word(self.bytes[8..]);
     }
-    pub fn boolean(self: View) Error!bool {
+    pub fn boolean(self: View) !bool {
         return try self.scalar(p.SPA_TYPE_Bool) != 0;
     }
-    pub fn integer(self: View) Error!i32 {
+    pub fn integer(self: View) !i32 {
         return @bitCast(try self.scalar(p.SPA_TYPE_Int));
     }
-    pub fn float(self: View) Error!f32 {
+    pub fn float(self: View) !f32 {
         return @bitCast(try self.scalar(p.SPA_TYPE_Float));
     }
-    pub fn floats(self: View) Error![]align(1) const f32 {
+    pub fn floats(self: View) ![]align(1) const f32 {
         if (self.kind() != p.SPA_TYPE_Array or self.bytes.len < 16) return error.WrongPodType;
         if (word(self.bytes[8..]) != 4 or word(self.bytes[12..]) != p.SPA_TYPE_Float or (self.bytes.len - 16) % 4 != 0) return error.InvalidPod;
         const values: [*]align(1) const f32 = @ptrCast(self.bytes[16..].ptr);
         return values[0 .. (self.bytes.len - 16) / 4];
     }
-    pub fn object(self: View, expected: u32) Error!Object {
+    pub fn object(self: View, expected: u32) !Object {
         if (self.kind() != p.SPA_TYPE_Object or self.bytes.len < 16 or word(self.bytes[8..]) != expected) return error.WrongPodType;
         const result = Object{ .view = self };
         var cursor = result.iterator();
@@ -60,7 +59,7 @@ pub const Object = struct {
 };
 const Iterator = struct {
     bytes: []const u8,
-    fn next(self: *Iterator) Error!?struct { key: u32, value: View } {
+    fn next(self: *Iterator) !?struct { key: u32, value: View } {
         if (self.bytes.len == 0) return null;
         if (self.bytes.len < 16) return error.InvalidPod;
         const value = try View.init(self.bytes[8..]);
@@ -74,7 +73,7 @@ const Iterator = struct {
 pub const Builder = struct {
     bytes: []align(8) u8,
     used: usize = 16,
-    pub fn init(bytes: []align(8) u8, kind: u32, id: u32) Error!Builder {
+    pub fn init(bytes: []align(8) u8, kind: u32, id: u32) !Builder {
         if (bytes.len < 16) return error.BufferTooSmall;
         put(bytes, 8);
         put(bytes[4..], p.SPA_TYPE_Object);
@@ -82,7 +81,7 @@ pub const Builder = struct {
         put(bytes[12..], id);
         return .{ .bytes = bytes };
     }
-    fn add(self: *Builder, key: u32, kind: u32, body: []const u8) Error!void {
+    fn add(self: *Builder, key: u32, kind: u32, body: []const u8) !void {
         const remaining = self.bytes.len - self.used;
         if (remaining < 16 or body.len > remaining - 16) return error.BufferTooSmall;
         const length = std.mem.alignForward(usize, 16 + body.len, 8);
@@ -96,27 +95,27 @@ pub const Builder = struct {
         self.used += length;
         put(self.bytes, @intCast(self.used - 8));
     }
-    fn scalar(self: *Builder, key: u32, kind: u32, value: u32) Error!void {
+    fn scalar(self: *Builder, key: u32, kind: u32, value: u32) !void {
         var bytes: [4]u8 = undefined;
         put(&bytes, value);
         try self.add(key, kind, &bytes);
     }
-    pub fn identifier(self: *Builder, key: u32, value: u32) Error!void {
+    pub fn identifier(self: *Builder, key: u32, value: u32) !void {
         try self.scalar(key, p.SPA_TYPE_Id, value);
     }
-    pub fn pair(self: *Builder, key: u32, kind: u32, first: u32, second: u32) Error!void {
+    pub fn pair(self: *Builder, key: u32, kind: u32, first: u32, second: u32) !void {
         var bytes: [8]u8 = undefined;
         put(&bytes, first);
         put(bytes[4..], second);
         try self.add(key, kind, &bytes);
     }
-    pub fn boolean(self: *Builder, key: u32, value: bool) Error!void {
+    pub fn boolean(self: *Builder, key: u32, value: bool) !void {
         try self.scalar(key, p.SPA_TYPE_Bool, @intFromBool(value));
     }
-    pub fn integer(self: *Builder, key: u32, value: i32) Error!void {
+    pub fn integer(self: *Builder, key: u32, value: i32) !void {
         try self.scalar(key, p.SPA_TYPE_Int, @bitCast(value));
     }
-    pub fn flags(self: *Builder, key: u32, value: i32) Error!void {
+    pub fn flags(self: *Builder, key: u32, value: i32) !void {
         var bytes: [20]u8 = undefined;
         put(&bytes, p.SPA_CHOICE_Flags);
         put(bytes[4..], 0);
@@ -125,10 +124,10 @@ pub const Builder = struct {
         put(bytes[16..], @bitCast(value));
         try self.add(key, p.SPA_TYPE_Choice, &bytes);
     }
-    pub fn float(self: *Builder, key: u32, value: f32) Error!void {
+    pub fn float(self: *Builder, key: u32, value: f32) !void {
         try self.scalar(key, p.SPA_TYPE_Float, @bitCast(value));
     }
-    pub fn floats(self: *Builder, key: u32, values: []const f32) Error!void {
+    pub fn floats(self: *Builder, key: u32, values: []const f32) !void {
         var bytes: [8 + 64 * 4]u8 = undefined;
         if (values.len > 64) return error.BufferTooSmall;
         put(&bytes, 4);
@@ -136,7 +135,7 @@ pub const Builder = struct {
         @memcpy(bytes[8..][0 .. values.len * 4], std.mem.sliceAsBytes(values));
         try self.add(key, p.SPA_TYPE_Array, bytes[0 .. 8 + values.len * 4]);
     }
-    pub fn ids(self: *Builder, key: u32, values: []const u32) Error!void {
+    pub fn ids(self: *Builder, key: u32, values: []const u32) !void {
         var bytes: [8 + 64 * 4]u8 = undefined;
         if (values.len > 64) return error.BufferTooSmall;
         put(&bytes, 4);
@@ -144,14 +143,14 @@ pub const Builder = struct {
         for (values, 0..) |value, index| put(bytes[8 + index * 4 ..], value);
         try self.add(key, p.SPA_TYPE_Array, bytes[0 .. 8 + values.len * 4]);
     }
-    pub fn string(self: *Builder, key: u32, text: []const u8) Error!void {
+    pub fn string(self: *Builder, key: u32, text: []const u8) !void {
         var bytes: [256]u8 = undefined;
         if (text.len + 1 > bytes.len) return error.BufferTooSmall;
         @memcpy(bytes[0..text.len], text);
         bytes[text.len] = 0;
         try self.add(key, p.SPA_TYPE_String, bytes[0 .. text.len + 1]);
     }
-    pub fn object(self: *Builder, key: u32, value: View) Error!void {
+    pub fn object(self: *Builder, key: u32, value: View) !void {
         try self.add(key, value.kind(), value.bytes[8..]);
     }
     pub fn view(self: Builder) View {

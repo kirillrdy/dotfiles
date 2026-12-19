@@ -21,8 +21,6 @@ const max_fds = wire.max_fds;
 const server_base = wire.server_base;
 const max_pending = 4 << 20;
 
-pub const Error = wire.Error || error{Disconnected};
-
 pub const DisplayError = struct {
     const invalid_object: u32 = 0;
     const invalid_method: u32 = 1;
@@ -94,7 +92,7 @@ pub const Request = struct {
     fds: []const Fd,
     taken: usize = 0,
 
-    fn resource(self: *Request, comptime T: type, id: u32) wire.Error!T {
+    fn resource(self: *Request, comptime T: type, id: u32) !T {
         if (T == Resource) return .{ .client = self.client, .id = id };
         switch (@typeInfo(T)) {
             .optional => |o| return if (id == 0) null else try self.resource(o.child, id),
@@ -106,11 +104,11 @@ pub const Request = struct {
         }
     }
 
-    pub fn resolve(self: *Request, comptime T: type, id: u32, comptime _: bool) wire.Error!T {
+    pub fn resolve(self: *Request, comptime T: type, id: u32, comptime _: bool) !T {
         return self.resource(T, id);
     }
 
-    pub fn decode(self: *Request, comptime S: type, comptime signature: []const u8) Error!S {
+    pub fn decode(self: *Request, comptime S: type, comptime signature: []const u8) !S {
         const start_taken = self.taken;
         errdefer self.taken = start_taken;
         return wire.decodePayload(S, signature, self.body, self.fds, &self.taken, self);
@@ -207,7 +205,7 @@ pub const Client = struct {
     out: std.ArrayList(u8) = .empty,
     out_fds: std.ArrayList(Fd) = .empty,
     closing: bool = false,
-    failure: ?Error = null,
+    failure: ?anyerror = null,
     generation: u32 = 0,
     writable_wait: bool = false,
     sending_fds: usize = 0,
@@ -230,12 +228,12 @@ pub const Client = struct {
         return if (self.objects.items[id]) |*value| value else null;
     }
 
-    fn fail(self: *Client, err: Error) void {
+    fn fail(self: *Client, err: anyerror) void {
         if (self.failure == null) self.failure = err;
         self.closing = true;
     }
 
-    fn insertClient(self: *Client, id: u32, value: Object) Error!void {
+    fn insertClient(self: *Client, id: u32, value: Object) !void {
         if (id == 0 or id >= server_base or id > self.objects.items.len) return error.Protocol;
         self.generation +%= 1;
         var stored = value;
@@ -248,7 +246,7 @@ pub const Client = struct {
         }
     }
 
-    pub fn insertNew(self: *Client, value: Object) wire.Error!u32 {
+    pub fn insertNew(self: *Client, value: Object) !u32 {
         self.generation +%= 1;
         var stored = value;
         stored.generation = self.generation;
@@ -297,7 +295,7 @@ pub const Client = struct {
         self.closing = true;
     }
 
-    fn queue(self: *Client, id: u32, opcode: u16, frame: []u8, fds: []const Fd) Error!void {
+    fn queue(self: *Client, id: u32, opcode: u16, frame: []u8, fds: []const Fd) !void {
         std.mem.writeInt(u32, frame[0..4], id, .little);
         std.mem.writeInt(u32, frame[4..8], @as(u32, @intCast(frame.len)) << 16 | opcode, .little);
         if (self.out.items.len + frame.len > max_pending) return error.OutOfMemory;
@@ -306,7 +304,7 @@ pub const Client = struct {
         self.server.dirty = true;
     }
 
-    fn marshal(self: *Client, resource: Resource, comptime opcode: u16, comptime message: Message, new_interface: ?*const Interface, args: anytype) Error!Resource {
+    fn marshal(self: *Client, resource: Resource, comptime opcode: u16, comptime message: Message, new_interface: ?*const Interface, args: anytype) !Resource {
         if (self.closing) return error.Disconnected;
         const target = self.object(resource.id) orelse return error.Protocol;
         if (message.since > target.version) return error.Protocol;
@@ -344,8 +342,8 @@ pub const Client = struct {
                     if (self.source == 0) return false;
                     const len = @min(byte_len, self.sending.len);
                     @memcpy(self.sending[0..len], self.out.items[0..len]);
-                    self.writer = self.server.loop.io.concurrent(writeBlocked, .{ self, len, control_len }) catch {
-                        self.fail(error.IoFailed);
+                    self.writer = self.server.loop.io.concurrent(writeBlocked, .{ self, len, control_len }) catch |err| {
+                        self.fail(err);
                         self.out.clearRetainingCapacity();
                         return true;
                     };
@@ -401,17 +399,13 @@ pub const Client = struct {
         self.out.replaceRange(self.server.allocator, 0, count, &.{}) catch {};
     }
 
-    fn read(self: *Client) Error!bool {
+    fn read(self: *Client) !bool {
         if (self.in_len == self.in.len) return error.Protocol;
         try self.in_fds.ensureUnusedCapacity(self.server.allocator, max_fds);
         var data = [_][]u8{self.in[self.in_len..]};
         var control: [std.Io.net.cmsg.space(max_fds * @sizeOf(Fd))]u8 align(std.Io.net.cmsg_align) = undefined;
-        const operation = self.server.loop.io.operateTimeout(.{ .net_read = .{ .socket_handle = self.fd, .data = &data, .control = &control } }, wire.immediately) catch |err| return switch (err) {
-            error.Timeout => false,
-            error.Canceled => error.Canceled,
-            error.ConcurrencyUnavailable => error.IoFailed,
-        };
-        const received = operation.net_read catch return error.IoFailed;
+        const operation = self.server.loop.io.operateTimeout(.{ .net_read = .{ .socket_handle = self.fd, .data = &data, .control = &control } }, wire.immediately) catch |err| return if (err == error.Timeout) false else err;
+        const received = try operation.net_read;
         wire.takeFds(&self.in_fds, control[0..received.control_len]);
         if (received.control_truncated or self.in_fds.items.len > 1024) return error.Protocol;
         if (received.data_len == 0) return error.Disconnected;
@@ -558,7 +552,7 @@ pub const Server = struct {
     quit: bool = false,
     debug: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Error!*Server {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !*Server {
         const self = try allocator.create(Server);
         errdefer allocator.destroy(self);
         const debug = if (environ.get("WAYLAND_DEBUG")) |text| blk: {
@@ -596,7 +590,7 @@ pub const Server = struct {
         return self.serial;
     }
 
-    pub fn createGlobal(self: *Server, interface: *const Interface, version: u32, data: ?*anyopaque, bind: *const fn (?*anyopaque, Resource) void) Error!*Global {
+    pub fn createGlobal(self: *Server, interface: *const Interface, version: u32, data: ?*anyopaque, bind: *const fn (?*anyopaque, Resource) void) !*Global {
         const global = try self.allocator.create(Global);
         errdefer self.allocator.destroy(global);
         global.* = .{ .server = self, .name = self.next_global, .interface = interface, .version = version, .data = data, .bind = bind };
@@ -612,26 +606,26 @@ pub const Server = struct {
         _ = registry.send(0, registry_interface.events[0], null, .{ global.name, global.interface.name, global.version });
     }
 
-    pub fn addSocketAuto(self: *Server) Error![:0]const u8 {
+    pub fn addSocketAuto(self: *Server) ![:0]const u8 {
         const runtime = self.environ.get("XDG_RUNTIME_DIR") orelse return error.IoFailed;
         var index: u32 = 0;
         while (index < 32) : (index += 1) {
-            const name = std.fmt.bufPrintSentinel(&self.socket_name, "wayland-{d}", .{index}, 0) catch return error.IoFailed;
+            const name = try std.fmt.bufPrintSentinel(&self.socket_name, "wayland-{d}", .{index}, 0);
             if (self.listenOn(runtime, name)) return name else |_| {}
         }
         return error.IoFailed;
     }
 
-    fn listenOn(self: *Server, runtime: []const u8, name: []const u8) Error!void {
+    fn listenOn(self: *Server, runtime: []const u8, name: []const u8) !void {
         const io = self.loop.io;
-        const lock = std.fmt.bufPrintSentinel(&self.lock_path, "{s}/{s}.lock", .{ runtime, name }, 0) catch return error.IoFailed;
-        var lock_file = std.Io.Dir.cwd().createFile(io, lock, .{ .read = true, .truncate = false, .permissions = .fromMode(0o660) }) catch return error.IoFailed;
+        const lock = try std.fmt.bufPrintSentinel(&self.lock_path, "{s}/{s}.lock", .{ runtime, name }, 0);
+        var lock_file = try std.Io.Dir.cwd().createFile(io, lock, .{ .read = true, .truncate = false, .permissions = .fromMode(0o660) });
         errdefer lock_file.close(io);
-        if (!(lock_file.tryLock(io, .exclusive) catch return error.IoFailed)) return error.IoFailed;
-        const path = std.fmt.bufPrintSentinel(&self.socket_path, "{s}/{s}", .{ runtime, name }, 0) catch return error.IoFailed;
+        if (!try lock_file.tryLock(io, .exclusive)) return error.IoFailed;
+        const path = try std.fmt.bufPrintSentinel(&self.socket_path, "{s}/{s}", .{ runtime, name }, 0);
         std.Io.Dir.cwd().deleteFile(io, path) catch {};
-        const address = std.Io.net.UnixAddress.init(path) catch return error.IoFailed;
-        const net_server = address.listen(io, .{ .kernel_backlog = 128 }) catch return error.IoFailed;
+        const address = try std.Io.net.UnixAddress.init(path);
+        const net_server = try address.listen(io, .{ .kernel_backlog = 128 });
         const fd = net_server.socket.handle;
         errdefer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.loop.io);
         self.listen_source = self.loop.accept(fd, self, acceptReady);

@@ -166,7 +166,7 @@ const pw_registry = struct {
             };
             return true;
         }
-        fn info(self: *Object, body: *wire.Reader) wire.Error!void {
+        fn info(self: *Object, body: *wire.Reader) !void {
             var mask: u64 = undefined;
             var props_bit: u64 = undefined;
             var params_bit: u64 = undefined;
@@ -189,7 +189,7 @@ const pw_registry = struct {
                 params_bit = spa.PW_DEVICE_CHANGE_MASK_PARAMS;
             }
             var dict = try body.dict();
-            if (mask & props_bit != 0) self.properties.update(self.allocator, &dict) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.Protocol;
+            if (mask & props_bit != 0) try self.properties.update(self.allocator, &dict);
             var params = try body.structure();
             const count = try params.int();
             if (count < 0 or count > 256) return error.Protocol;
@@ -219,7 +219,7 @@ const pw_registry = struct {
             self.param_flags = flags;
             return changed and flags != null and (flags.? & spa.SPA_PARAM_INFO_READ) != 0;
         }
-        fn parameter(self: *Object, body: *wire.Reader) wire.Error!void {
+        fn parameter(self: *Object, body: *wire.Reader) !void {
             _ = try body.int();
             const id = try body.id();
             const index = try body.uint();
@@ -240,14 +240,14 @@ const pw_registry = struct {
             };
             self.registry.service.schedule();
         }
-        fn metadata(self: *Object, body: *wire.Reader) wire.Error!void {
+        fn metadata(self: *Object, body: *wire.Reader) !void {
             const subject = try body.uint();
             const key = try body.string();
             const kind = try body.string();
             const value = try body.string();
             if (self.names.update(self.allocator, subject, key, kind, value)) self.registry.service.schedule();
         }
-        fn event(self: *Object, opcode: u8, body: *wire.Reader) wire.Error!void {
+        fn event(self: *Object, opcode: u8, body: *wire.Reader) !void {
             switch (self.kind) {
                 .node, .device => switch (opcode) {
                     spa.PW_NODE_EVENT_INFO => try self.info(body),
@@ -279,7 +279,7 @@ const pw_registry = struct {
             const self = try allocator.create(Registry);
             self.* = .{ .allocator = allocator, .io = io, .loop = loop, .service = service };
             errdefer self.destroy();
-            const connection = wire.Connection.connect(allocator, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "media.category", "Manager" } }) catch return error.AudioDisconnected;
+            const connection = try wire.Connection.connect(allocator, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "media.category", "Manager" } });
             self.connection = connection;
             self.proxy = connection.newId();
             const message = connection.begin();
@@ -327,7 +327,7 @@ const pw_registry = struct {
             }
             return true;
         }
-        fn receive(self: *Registry, condition: u32) wire.Error!void {
+        fn receive(self: *Registry, condition: u32) !void {
             const connection = self.connection.?;
             try connection.read();
             while (try connection.next()) |message| {
@@ -345,7 +345,7 @@ const pw_registry = struct {
             }
             if (condition & (std.posix.POLL.ERR | std.posix.POLL.HUP) != 0) return error.ConnectionClosed;
         }
-        fn core(self: *Registry, opcode: u8, body: *wire.Reader) wire.Error!void {
+        fn core(self: *Registry, opcode: u8, body: *wire.Reader) !void {
             switch (opcode) {
                 spa.PW_CORE_EVENT_DONE => {
                     const id = try body.uint();
@@ -384,7 +384,7 @@ const pw_registry = struct {
             if (!self.ready and self.completed >= self.initial) self.ready = true;
             self.service.schedule();
         }
-        fn registryEvent(self: *Registry, opcode: u8, body: *wire.Reader) wire.Error!void {
+        fn registryEvent(self: *Registry, opcode: u8, body: *wire.Reader) !void {
             switch (opcode) {
                 spa.PW_REGISTRY_EVENT_GLOBAL => {
                     const id = try body.uint();
@@ -406,7 +406,7 @@ const pw_registry = struct {
                 else => {},
             }
         }
-        fn global(self: *Registry, id: u32, kind_name: []const u8, version: u32, dict: *wire.Dict) wire.Error!void {
+        fn global(self: *Registry, id: u32, kind_name: []const u8, version: u32, dict: *wire.Dict) !void {
             const kind: Kind = if (std.mem.eql(u8, kind_name, spa.PW_TYPE_INTERFACE_Node)) .node else if (std.mem.eql(u8, kind_name, spa.PW_TYPE_INTERFACE_Device)) .device else if (std.mem.eql(u8, kind_name, spa.PW_TYPE_INTERFACE_Metadata)) .metadata else return;
             if (self.objects.items.len >= 4096) return;
             const connection = self.connection.?;
@@ -414,7 +414,7 @@ const pw_registry = struct {
             object.* = .{ .allocator = self.allocator, .registry = self, .id = id, .kind = kind, .proxy = 0 };
             object.properties.update(self.allocator, dict) catch |err| {
                 object.destroy();
-                return if (err == error.OutOfMemory) error.OutOfMemory else error.Protocol;
+                return err;
             };
             if (kind == .metadata and !std.mem.eql(u8, object.properties.get("metadata.name") orelse "", "default")) return object.destroy();
             self.objects.append(self.allocator, object) catch {

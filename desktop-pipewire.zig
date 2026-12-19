@@ -8,8 +8,6 @@ const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
 const endian = @import("builtin").cpu.arch.endian();
 
-pub const Error = error{ ConnectionFailed, ConnectionClosed, IoFailed, Protocol, OutOfMemory };
-
 const cmsg = std.Io.net.cmsg;
 const cmsg_align = std.Io.net.cmsg_align;
 const max_message = 1024 * 1024;
@@ -31,17 +29,17 @@ pub const Connection = struct {
     closed: bool = false,
     out: Writer,
 
-    pub fn connect(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, properties: []const [2][]const u8) Error!*Connection {
+    pub fn connect(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, properties: []const [2][]const u8) !*Connection {
         const name: []const u8 = environ.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
         var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
         const socket_path = if (name.len > 0 and name[0] == '/')
             name
         else blk: {
             const runtime = environ.get("PIPEWIRE_RUNTIME_DIR") orelse environ.get("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed;
-            break :blk std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, name }) catch return error.ConnectionFailed;
+            break :blk try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, name });
         };
-        const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;
-        const stream = address.connect(io) catch return error.ConnectionFailed;
+        const address = try std.Io.net.UnixAddress.init(socket_path);
+        const stream = try address.connect(io);
         const fd = stream.socket.handle;
         const self = fromFd(allocator, io, fd) catch |err| {
             std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
@@ -63,7 +61,7 @@ pub const Connection = struct {
         return self;
     }
 
-    pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, fd: i32) Error!*Connection {
+    pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, fd: i32) !*Connection {
         const self = try allocator.create(Connection);
         self.* = .{ .allocator = allocator, .io = io, .fd = fd, .out = .{ .allocator = allocator } };
         return self;
@@ -99,7 +97,7 @@ pub const Connection = struct {
         return &self.out;
     }
 
-    pub fn end(self: *Connection, id: u32, opcode: u8) Error!u32 {
+    pub fn end(self: *Connection, id: u32, opcode: u8) !u32 {
         self.out.endStruct();
         if (self.out.failed) return error.OutOfMemory;
         const body = self.out.bytes.items;
@@ -116,7 +114,7 @@ pub const Connection = struct {
         return sequence;
     }
 
-    fn write(self: *Connection, bytes: []const u8) Error!void {
+    fn write(self: *Connection, bytes: []const u8) !void {
         var rest = bytes;
         while (rest.len > 0) {
             const sent = linux.sendto(self.fd, rest.ptr, rest.len, linux.MSG.NOSIGNAL, null, 0);
@@ -130,7 +128,7 @@ pub const Connection = struct {
     }
 
     /// Answers a core ping event, whose body is an id and a sequence number.
-    pub fn pong(self: *Connection, body: *Reader) Error!void {
+    pub fn pong(self: *Connection, body: *Reader) !void {
         const ping_id = try body.int();
         const sequence = try body.int();
         const message = self.begin();
@@ -139,7 +137,7 @@ pub const Connection = struct {
         _ = try self.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_PONG);
     }
 
-    pub fn takeFd(self: *Connection, index: i64) Error!i32 {
+    pub fn takeFd(self: *Connection, index: i64) !i32 {
         if (index < 0 or index >= self.message_fds.items.len) return error.Protocol;
         const fd = self.message_fds.items[@intCast(index)];
         if (fd < 0) return error.Protocol;
@@ -154,7 +152,7 @@ pub const Connection = struct {
         self.message_fds.clearRetainingCapacity();
     }
 
-    pub fn read(self: *Connection) Error!void {
+    pub fn read(self: *Connection) !void {
         while (true) {
             const spare = try self.readBuffer();
             var iov = [_]std.posix.iovec{.{ .base = spare.ptr, .len = spare.len }};
@@ -172,14 +170,14 @@ pub const Connection = struct {
         }
     }
 
-    pub fn readBuffer(self: *Connection) Error![]u8 {
+    pub fn readBuffer(self: *Connection) ![]u8 {
         if (self.closed) return error.ConnectionClosed;
         if (self.in.items.len > 4 * max_message) return error.Protocol;
         try self.in.ensureUnusedCapacity(self.allocator, 64 * 1024);
         return self.in.unusedCapacitySlice();
     }
 
-    pub fn accept(self: *Connection, len: usize, control: []align(cmsg_align) u8, truncated: bool) Error!void {
+    pub fn accept(self: *Connection, len: usize, control: []align(cmsg_align) u8, truncated: bool) !void {
         try self.queueFds(control);
         if (truncated) return error.Protocol;
         if (len == 0) {
@@ -190,7 +188,7 @@ pub const Connection = struct {
         self.in.items.len += len;
     }
 
-    pub fn next(self: *Connection) Error!?Message {
+    pub fn next(self: *Connection) !?Message {
         self.closeMessageFds();
         if (self.consumed > 0) {
             const rest = self.in.items.len - self.consumed;
@@ -213,7 +211,7 @@ pub const Connection = struct {
         return .{ .id = get(data[0..4]), .opcode = @intCast(word >> 24), .body = body, .fds = self.message_fds.items };
     }
 
-    fn queueFds(self: *Connection, control: []align(cmsg_align) u8) Error!void {
+    fn queueFds(self: *Connection, control: []align(cmsg_align) u8) !void {
         var failed = false;
         var messages: cmsg.Iterator = .{ .control = control };
         while (messages.next()) |message| {
@@ -342,41 +340,41 @@ pub const Writer = struct {
 pub const Reader = struct {
     rest: []const u8,
 
-    pub fn init(bytes: []const u8) Error!Reader {
+    pub fn init(bytes: []const u8) !Reader {
         const whole = try podBytes(bytes);
         if (get(whole[4..8]) != spa.SPA_TYPE_Struct) return error.Protocol;
         return .{ .rest = whole[8..] };
     }
-    pub fn raw(self: *Reader) Error![]const u8 {
+    pub fn raw(self: *Reader) ![]const u8 {
         const whole = try podBytes(self.rest);
         const padded = std.mem.alignForward(usize, whole.len, 8);
         self.rest = self.rest[@min(padded, self.rest.len)..];
         return whole;
     }
-    fn typed(self: *Reader, kind: u32, size: usize) Error![]const u8 {
+    fn typed(self: *Reader, kind: u32, size: usize) ![]const u8 {
         const whole = try self.raw();
         if (get(whole[4..8]) != kind or whole.len - 8 < size) return error.Protocol;
         return whole[8..];
     }
-    pub fn int(self: *Reader) Error!i32 {
+    pub fn int(self: *Reader) !i32 {
         return @bitCast(get(try self.typed(spa.SPA_TYPE_Int, 4)));
     }
-    pub fn uint(self: *Reader) Error!u32 {
+    pub fn uint(self: *Reader) !u32 {
         return get(try self.typed(spa.SPA_TYPE_Int, 4));
     }
-    pub fn id(self: *Reader) Error!u32 {
+    pub fn id(self: *Reader) !u32 {
         return get(try self.typed(spa.SPA_TYPE_Id, 4));
     }
-    pub fn long(self: *Reader) Error!i64 {
+    pub fn long(self: *Reader) !i64 {
         return std.mem.readInt(i64, (try self.typed(spa.SPA_TYPE_Long, 8))[0..8], endian);
     }
-    pub fn fd(self: *Reader) Error!i64 {
+    pub fn fd(self: *Reader) !i64 {
         return std.mem.readInt(i64, (try self.typed(spa.SPA_TYPE_Fd, 8))[0..8], endian);
     }
-    pub fn boolean(self: *Reader) Error!bool {
+    pub fn boolean(self: *Reader) !bool {
         return get(try self.typed(spa.SPA_TYPE_Bool, 4)) != 0;
     }
-    pub fn object(self: *Reader) Error!?[]const u8 {
+    pub fn object(self: *Reader) !?[]const u8 {
         const whole = try self.raw();
         return switch (get(whole[4..8])) {
             spa.SPA_TYPE_None => null,
@@ -384,7 +382,7 @@ pub const Reader = struct {
             else => error.Protocol,
         };
     }
-    pub fn string(self: *Reader) Error!?[:0]const u8 {
+    pub fn string(self: *Reader) !?[:0]const u8 {
         const whole = try self.raw();
         const kind = get(whole[4..8]);
         if (kind == spa.SPA_TYPE_None) return null;
@@ -394,10 +392,10 @@ pub const Reader = struct {
         if (std.mem.indexOfScalar(u8, text, 0) != null) return error.Protocol;
         return body[0 .. body.len - 1 :0];
     }
-    pub fn structure(self: *Reader) Error!Reader {
+    pub fn structure(self: *Reader) !Reader {
         return Reader.init(try self.raw());
     }
-    pub fn dict(self: *Reader) Error!Dict {
+    pub fn dict(self: *Reader) !Dict {
         var inner = try self.structure();
         const count = try inner.int();
         if (count < 0 or count > 4096) return error.Protocol;
@@ -408,7 +406,7 @@ pub const Reader = struct {
 pub const Dict = struct {
     reader: Reader,
     count: u32,
-    pub fn next(self: *Dict) Error!?struct { key: [:0]const u8, value: ?[:0]const u8 } {
+    pub fn next(self: *Dict) !?struct { key: [:0]const u8, value: ?[:0]const u8 } {
         if (self.count == 0) return null;
         self.count -= 1;
         const key = try self.reader.string() orelse return error.Protocol;
@@ -416,8 +414,8 @@ pub const Dict = struct {
     }
 };
 
-fn podBytes(bytes: []const u8) Error![]const u8 {
-    return (Pod.View.init(bytes) catch return error.Protocol).bytes;
+fn podBytes(bytes: []const u8) ![]const u8 {
+    return (try Pod.View.init(bytes)).bytes;
 }
 
 test "readers reject truncated and mistyped PODs" {
@@ -428,10 +426,10 @@ test "readers reject truncated and mistyped PODs" {
     put(bytes[12..16], spa.SPA_TYPE_Int);
     var reader = try Reader.init(&bytes);
     try std.testing.expectError(error.Protocol, reader.string());
-    try std.testing.expectError(error.Protocol, Reader.init(bytes[0..20]));
+    try std.testing.expectError(error.InvalidPod, Reader.init(bytes[0..20]));
     put(bytes[8..12], 64);
     reader = try Reader.init(&bytes);
-    try std.testing.expectError(error.Protocol, reader.int());
+    try std.testing.expectError(error.InvalidPod, reader.int());
     put(bytes[4..8], spa.SPA_TYPE_Int);
     try std.testing.expectError(error.Protocol, Reader.init(&bytes));
 }

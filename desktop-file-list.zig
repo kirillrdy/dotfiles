@@ -113,7 +113,7 @@ pub const Scan = struct {
 
     fn read(self: *Scan) !void {
         const allocator = self.arena.allocator();
-        const listing = paths.list(allocator, self.io, self.path) catch return error.DirectoryUnavailable;
+        const listing = try paths.list(allocator, self.io, self.path);
         const hidden_list = paths.readFile(allocator, self.io, try std.fmt.allocPrint(allocator, "{s}/.hidden", .{std.mem.trimEnd(u8, self.path, "/")}), 1 << 20) catch "";
         const db = self.resources.mimeDatabase();
         for (listing) |item| {

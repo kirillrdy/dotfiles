@@ -458,7 +458,7 @@ pub const Controls = struct {
             if (self.brightness_timer == 0 and self.view.pressed != .brightness) self.view.model.brightness = device.percent();
             if (self.view.model.brightness == null) self.view.model.brightness = device.percent();
         } else |err| {
-            if (err == error.NoBacklight or err == error.BacklightUnavailable) self.view.model.brightness = null else self.setMessage("Brightness unavailable");
+            if (err == error.NoBacklight or err == error.FileNotFound) self.view.model.brightness = null else self.setMessage("Brightness unavailable");
         }
         self.redraw();
         if (self.devices.network_service) |service| self.renderNetwork(&service.state);
@@ -473,7 +473,7 @@ pub const Controls = struct {
             self.setMessage("");
             if (self.view.pressed != .brightness) self.view.model.brightness = device.percent();
         } else |err| {
-            if (err == error.NoBacklight or err == error.BacklightUnavailable) {
+            if (err == error.NoBacklight or err == error.FileNotFound) {
                 self.view.model.brightness = null;
             } else {
                 self.setMessage("Brightness change failed");

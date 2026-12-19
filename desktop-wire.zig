@@ -45,8 +45,6 @@ pub const server_base: u32 = 0xff000000;
 pub const max_message = 4096;
 pub const max_fds = 28;
 
-pub const Error = error{ ConnectionFailed, ConnectionClosed, Protocol, OutOfMemory, IoFailed, Canceled };
-
 pub const Proxy = struct {
     connection: *Connection,
     id: u32,
@@ -90,12 +88,12 @@ const Incoming = struct {
         }
     }
 
-    fn resolve(self: *Incoming, comptime T: type, id: u32, comptime nullable: bool) Error!T {
+    fn resolve(self: *Incoming, comptime T: type, id: u32, comptime nullable: bool) !T {
         if (id == 0 and !nullable) return error.Protocol;
         return self.object(T, id);
     }
 
-    fn decode(self: *Incoming, comptime S: type, comptime signature: []const u8) Error!S {
+    fn decode(self: *Incoming, comptime S: type, comptime signature: []const u8) !S {
         return decodePayload(S, signature, self.body, self.fds, &self.taken, self);
     }
 };
@@ -145,12 +143,12 @@ pub const Connection = struct {
     in: [4 * max_message]u8 = undefined,
     in_len: usize = 0,
     in_fds: std.ArrayList(Fd) = .empty,
-    failure: ?Error = null,
+    failure: ?anyerror = null,
     debug: bool = false,
 
-    pub fn connect(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Error!*Connection {
+    pub fn connect(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !*Connection {
         if (environ.get("WAYLAND_SOCKET")) |value| {
-            const fd = std.fmt.parseInt(Fd, value, 10) catch return error.ConnectionFailed;
+            const fd = try std.fmt.parseInt(Fd, value, 10);
             if (linux.errno(linux.fcntl(fd, linux.F.SETFD, linux.FD_CLOEXEC)) != .SUCCESS) return error.ConnectionFailed;
             return fromFd(allocator, io, environ, fd);
         }
@@ -160,16 +158,16 @@ pub const Connection = struct {
             socket_name
         else blk: {
             const runtime = environ.get("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed;
-            break :blk std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, socket_name }) catch return error.ConnectionFailed;
+            break :blk try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, socket_name });
         };
-        const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;
-        const stream = address.connect(io) catch return error.ConnectionFailed;
+        const address = try std.Io.net.UnixAddress.init(socket_path);
+        const stream = try address.connect(io);
         const fd = stream.socket.handle;
         errdefer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         return fromFd(allocator, io, environ, fd);
     }
 
-    pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, fd: Fd) Error!*Connection {
+    pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, fd: Fd) !*Connection {
         const flags = linux.fcntl(fd, linux.F.GETFL, 0);
         if (linux.errno(flags) != .SUCCESS) return error.ConnectionFailed;
         if (linux.errno(linux.fcntl(fd, linux.F.SETFL, flags & ~@as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))))) != .SUCCESS) return error.ConnectionFailed;
@@ -202,7 +200,7 @@ pub const Connection = struct {
         return self.fd;
     }
 
-    fn fail(self: *Connection, err: Error) void {
+    fn fail(self: *Connection, err: anyerror) void {
         if (self.failure == null) self.failure = err;
     }
 
@@ -216,7 +214,7 @@ pub const Connection = struct {
         return if (self.client.items[id]) |*value| value else null;
     }
 
-    pub fn insertNew(self: *Connection, value: Object) Error!u32 {
+    pub fn insertNew(self: *Connection, value: Object) !u32 {
         if (self.free.pop()) |id| {
             self.client.items[id] = value;
             return id;
@@ -232,7 +230,7 @@ pub const Connection = struct {
         value.data = null;
     }
 
-    fn marshal(self: *Connection, proxy: Proxy, comptime opcode: u16, comptime message: Message, new_interface: ?*const Interface, bind_version: ?u32, args: anytype) Error!Proxy {
+    fn marshal(self: *Connection, proxy: Proxy, comptime opcode: u16, comptime message: Message, new_interface: ?*const Interface, bind_version: ?u32, args: anytype) !Proxy {
         if (self.failure) |err| return err;
         const target = self.object(proxy.id) orelse return error.Protocol;
         if (!target.live) return error.Protocol;
@@ -259,13 +257,13 @@ pub const Connection = struct {
         return .{ .connection = self, .id = encode.created };
     }
 
-    pub fn flush(self: *Connection) Error!void {
+    pub fn flush(self: *Connection) !void {
         if (self.failure) |err| return err;
         while (self.out_len > 0) {
             var control: [cmsg.space(max_fds * @sizeOf(Fd))]u8 align(cmsg_align) = @splat(0);
             const control_len = if (self.out_fd_count == 0) 0 else writeFds(&control, self.out_fds[0..self.out_fd_count]);
             var data = [_][]const u8{self.out[0..self.out_len]};
-            const sent = (try self.io.operate(.{ .net_write = .{ .socket_handle = self.fd, .data = &data, .control = control[0..control_len] } })).net_write catch return self.broken(error.IoFailed);
+            const sent = (try self.io.operate(.{ .net_write = .{ .socket_handle = self.fd, .data = &data, .control = control[0..control_len] } })).net_write catch |err| return self.broken(err);
             for (self.out_fds[0..self.out_fd_count]) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             self.out_fd_count = 0;
             const count: usize = @intCast(sent);
@@ -274,13 +272,13 @@ pub const Connection = struct {
         }
     }
 
-    fn broken(self: *Connection, err: Error) Error {
+    fn broken(self: *Connection, err: anyerror) anyerror {
         self.fail(err);
         return err;
     }
 
     /// Receives what the socket holds within `timeout`; false when nothing came.
-    pub fn read(self: *Connection, timeout: std.Io.Timeout) Error!bool {
+    pub fn read(self: *Connection, timeout: std.Io.Timeout) !bool {
         if (self.failure) |err| return err;
         if (self.in_len == self.in.len) return self.broken(error.Protocol);
         self.in_fds.ensureUnusedCapacity(self.allocator, max_fds) catch |err| return self.broken(err);
@@ -289,9 +287,9 @@ pub const Connection = struct {
         const operation = self.io.operateTimeout(.{ .net_read = .{ .socket_handle = self.fd, .data = &data, .control = &control } }, timeout) catch |err| return switch (err) {
             error.Timeout => false,
             error.Canceled => error.Canceled,
-            error.ConcurrencyUnavailable => self.broken(error.IoFailed),
+            error.ConcurrencyUnavailable => self.broken(err),
         };
-        const received = operation.net_read catch return self.broken(error.IoFailed);
+        const received = operation.net_read catch |err| return self.broken(err);
         takeFds(&self.in_fds, control[0..received.control_len]);
         if (received.control_truncated) return self.broken(error.Protocol);
         if (received.data_len == 0) return self.broken(error.ConnectionClosed);
@@ -299,7 +297,7 @@ pub const Connection = struct {
         return true;
     }
 
-    pub fn dispatchPending(self: *Connection) Error!void {
+    pub fn dispatchPending(self: *Connection) !void {
         while (self.failure == null and self.in_len >= 8) {
             const id = std.mem.readInt(u32, self.in[0..4], .little);
             const word = std.mem.readInt(u32, self.in[4..8], .little);
@@ -315,7 +313,7 @@ pub const Connection = struct {
         if (self.failure) |err| return err;
     }
 
-    fn deliver(self: *Connection, id: u32, opcode: u16, body: []const u8) Error!void {
+    fn deliver(self: *Connection, id: u32, opcode: u16, body: []const u8) !void {
         const target = self.object(id) orelse return self.broken(error.Protocol);
         if (opcode >= target.interface.events.len) return self.broken(error.Protocol);
         const event = target.interface.events[opcode];
@@ -417,20 +415,20 @@ pub const Connection = struct {
         }
     }
 
-    pub fn readAndDispatch(self: *Connection) Error!void {
+    pub fn readAndDispatch(self: *Connection) !void {
         while (try self.read(immediately)) {}
         try self.dispatchPending();
         try self.flush();
     }
 
-    pub fn dispatch(self: *Connection) Error!void {
+    pub fn dispatch(self: *Connection) !void {
         try self.flush();
         try self.dispatchPending();
         _ = try self.read(.none);
         try self.dispatchPending();
     }
 
-    pub fn roundtrip(self: *Connection) Error!void {
+    pub fn roundtrip(self: *Connection) !void {
         var done = false;
         const callback = try self.marshal(self.display(), 0, display_interface.requests[0], &callback_interface, null, .{new_id});
         const object_ = self.object(callback.id).?;
@@ -474,7 +472,7 @@ pub fn Encoder(comptime Owner: type) type {
         pub fn id(_: *@This(), value: anytype) u32 {
             return objectId(value);
         }
-        pub fn newId(self: *@This(), comptime msg: Message) Error!u32 {
+        pub fn newId(self: *@This(), comptime msg: Message) !u32 {
             const interface = self.new_interface orelse (msg.new_id orelse return error.Protocol)();
             self.created = try self.owner.insertNew(.{ .interface = interface, .version = self.version });
             return self.created;
@@ -490,13 +488,13 @@ fn objectId(value: anytype) u32 {
     return if (@hasField(T, "proxy")) value.proxy.id else value.resource.id;
 }
 
-fn readWord(body: []const u8, at: *usize) Error!u32 {
+fn readWord(body: []const u8, at: *usize) !u32 {
     if (at.* + 4 > body.len) return error.Protocol;
     defer at.* += 4;
     return std.mem.readInt(u32, body[at.*..][0..4], .little);
 }
 
-pub fn readBytes(body: []const u8, at: *usize) Error![]const u8 {
+pub fn readBytes(body: []const u8, at: *usize) ![]const u8 {
     const len = try readWord(body, at);
     const padded = std.mem.alignForward(usize, len, 4);
     if (at.* + padded > body.len) return error.Protocol;
@@ -504,13 +502,13 @@ pub fn readBytes(body: []const u8, at: *usize) Error![]const u8 {
     return body[at.*..][0..len];
 }
 
-pub fn put(buffer: *[max_message]u8, len: *usize, value: u32) Error!void {
+pub fn put(buffer: *[max_message]u8, len: *usize, value: u32) !void {
     if (len.* + 4 > buffer.len) return error.Protocol;
     std.mem.writeInt(u32, buffer[len.*..][0..4], value, .little);
     len.* += 4;
 }
 
-pub fn putString(buffer: *[max_message]u8, len: *usize, value: anytype) Error!void {
+pub fn putString(buffer: *[max_message]u8, len: *usize, value: anytype) !void {
     const T = @TypeOf(value);
     const text: ?[]const u8 = switch (@typeInfo(T)) {
         .optional => if (value) |inner| inner else null,
@@ -526,7 +524,7 @@ pub fn putString(buffer: *[max_message]u8, len: *usize, value: anytype) Error!vo
     len.* += padded;
 }
 
-pub fn decodePayload(comptime S: type, comptime signature: []const u8, body: []const u8, fds: []const Fd, taken: *usize, context: anytype) Error!S {
+pub fn decodePayload(comptime S: type, comptime signature: []const u8, body: []const u8, fds: []const Fd, taken: *usize, context: anytype) !S {
     var result: S = undefined;
     const info = @typeInfo(S).@"struct";
     var at: usize = 0;
@@ -569,7 +567,7 @@ pub fn decodePayload(comptime S: type, comptime signature: []const u8, body: []c
     return result;
 }
 
-pub fn encodeBody(comptime message: Message, buffer: *[max_message]u8, fds: *[max_fds]Fd, fd_count: *usize, args: anytype, context: anytype) Error!usize {
+pub fn encodeBody(comptime message: Message, buffer: *[max_message]u8, fds: *[max_fds]Fd, fd_count: *usize, args: anytype, context: anytype) !usize {
     var len: usize = 8;
     const fields = @typeInfo(@TypeOf(args)).@"struct".field_names;
     comptime var field = 0;

@@ -800,10 +800,7 @@ const Vault = struct {
         };
         const dir = try cwd.openDir(io, directory, .{ .follow_symlinks = false });
         errdefer dir.close(io);
-        const lock_file = dir.createFile(io, "lock", .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .permissions = .fromMode(0o600) }) catch |err| switch (err) {
-            error.WouldBlock => return error.VaultInUse,
-            else => return err,
-        };
+        const lock_file = try dir.createFile(io, "lock", .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .permissions = .fromMode(0o600) });
         errdefer lock_file.close(io);
 
         var vault: Vault = .{ .allocator = allocator, .io = io, .dir = dir, .lock_file = lock_file };
@@ -926,7 +923,7 @@ test "a vault in use cannot be opened twice" {
     defer allocator.free(directory);
     var vault = try Vault.init(allocator, io, directory);
     defer vault.deinit();
-    try std.testing.expectError(error.VaultInUse, Vault.init(allocator, io, directory));
+    try std.testing.expectError(error.WouldBlock, Vault.init(allocator, io, directory));
 }
 
 const transport = struct {

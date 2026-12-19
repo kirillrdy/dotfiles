@@ -19,10 +19,7 @@ fn path(buffer: *Path, comptime format: []const u8, args: anytype) ![]const u8 {
     return std.fmt.bufPrint(buffer, format, args);
 }
 fn read(io: std.Io, file_path: []const u8, buffer: []u8) ![]const u8 {
-    return @import("desktop-paths.zig").readAttribute(io, file_path, buffer) catch |err| switch (err) {
-        error.OpenFailed => error.ReadFailed,
-        else => |other| other,
-    };
+    return @import("desktop-paths.zig").readAttribute(io, file_path, buffer);
 }
 fn write(io: std.Io, file_path: []const u8, value: []const u8) !void {
     var file = try std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false });
@@ -90,7 +87,7 @@ fn plan(allocator: std.mem.Allocator, io: std.Io, profile: Profile) !Plan {
     }
     const directory = std.Io.Dir.cwd().openDir(io, try path(&name, "{s}/devices/system/cpu/cpufreq", .{sys}), .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => null,
-        else => return error.ReadFailed,
+        else => return err,
     };
     if (directory) |opened| {
         var dir = opened;

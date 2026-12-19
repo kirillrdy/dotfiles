@@ -313,9 +313,9 @@ fn copyBytes(io: std.Io, environ: *const std.process.Environ.Map, data: []const 
         .stdout = .ignore,
         .inherit_files = &.{report},
         .pgid = 0,
-    }) catch {
+    }) catch |err| {
         std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, io);
-        return error.ClipboardFailed;
+        return err;
     };
     std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, io);
     const ready = std.Io.File{ .handle = fds[0], .flags = .{ .nonblocking = false } };

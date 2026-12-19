@@ -5,8 +5,6 @@
 const std = @import("std");
 const path = @import("desktop-path.zig");
 
-pub const Error = error{ InvalidFont, Unsupported, OutOfMemory };
-
 pub const Mapped = struct {
     map: std.Io.File.MemoryMap,
     bytes: []const u8,
@@ -36,30 +34,30 @@ pub fn tag(text: *const [4]u8) u32 {
 pub const Bytes = struct {
     data: []const u8,
 
-    pub fn slice(self: Bytes, offset: usize, length: usize) Error![]const u8 {
+    pub fn slice(self: Bytes, offset: usize, length: usize) ![]const u8 {
         if (offset > self.data.len or length > self.data.len - offset) return error.InvalidFont;
         return self.data[offset..][0..length];
     }
-    pub fn from(self: Bytes, offset: usize) Error!Bytes {
+    pub fn from(self: Bytes, offset: usize) !Bytes {
         if (offset > self.data.len) return error.InvalidFont;
         return .{ .data = self.data[offset..] };
     }
-    pub fn u8At(self: Bytes, offset: usize) Error!u8 {
+    pub fn u8At(self: Bytes, offset: usize) !u8 {
         return (try self.slice(offset, 1))[0];
     }
-    pub fn u16At(self: Bytes, offset: usize) Error!u16 {
+    pub fn u16At(self: Bytes, offset: usize) !u16 {
         return std.mem.readInt(u16, (try self.slice(offset, 2))[0..2], .big);
     }
-    pub fn i16At(self: Bytes, offset: usize) Error!i16 {
+    pub fn i16At(self: Bytes, offset: usize) !i16 {
         return @bitCast(try self.u16At(offset));
     }
-    pub fn u32At(self: Bytes, offset: usize) Error!u32 {
+    pub fn u32At(self: Bytes, offset: usize) !u32 {
         return std.mem.readInt(u32, (try self.slice(offset, 4))[0..4], .big);
     }
-    pub fn f2dot14(self: Bytes, offset: usize) Error!f32 {
+    pub fn f2dot14(self: Bytes, offset: usize) !f32 {
         return @as(f32, @floatFromInt(try self.i16At(offset))) / 16384;
     }
-    pub fn fixed(self: Bytes, offset: usize) Error!f32 {
+    pub fn fixed(self: Bytes, offset: usize) !f32 {
         return @as(f32, @floatFromInt(@as(i32, @bitCast(try self.u32At(offset))))) / 65536;
     }
 };
@@ -83,7 +81,7 @@ pub const Font = struct {
     axes: [max_axes]Axis = undefined,
     axis_count: usize = 0,
 
-    pub fn init(data: []const u8) Error!Font {
+    pub fn init(data: []const u8) !Font {
         const file: Bytes = .{ .data = data };
         const version = try file.u32At(0);
         if (version != 0x00010000 and version != tag("OTTO") and version != tag("true")) return error.Unsupported;
@@ -128,7 +126,7 @@ pub const Font = struct {
         return null;
     }
 
-    fn selectCmap(self: *Font, table: Bytes) Error!void {
+    fn selectCmap(self: *Font, table: Bytes) !void {
         const count = try table.u16At(2);
         var best: u32 = 0;
         for (0..count) |i| {
@@ -149,7 +147,7 @@ pub const Font = struct {
         }
     }
 
-    fn readAxes(self: *Font, table: Bytes) Error!void {
+    fn readAxes(self: *Font, table: Bytes) !void {
         const offset = try table.u16At(4);
         const count = try table.u16At(8);
         const size = try table.u16At(10);
@@ -185,7 +183,7 @@ pub const Font = struct {
         };
     }
 
-    fn format4(table: Bytes, cp: u32) Error!u32 {
+    fn format4(table: Bytes, cp: u32) !u32 {
         if (cp > 0xffff) return 0;
         const segments = (try table.u16At(6)) / 2;
         const ends = 14;
@@ -219,7 +217,7 @@ pub const Font = struct {
         for (out[0..self.axis_count]) |*value| value.* = @round(value.* * 16384) / 16384;
     }
 
-    fn avarMap(table: Bytes, coords: []f32) Error!void {
+    fn avarMap(table: Bytes, coords: []f32) !void {
         var offset: usize = 8;
         const count = try table.u16At(6);
         for (0..count) |axis| {
@@ -244,7 +242,7 @@ pub const Font = struct {
         }
     }
 
-    pub fn outline(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, out: *path.Path) Error!void {
+    pub fn outline(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, out: *path.Path) !void {
         if (glyph >= self.num_glyphs) return error.InvalidFont;
         if (self.glyf == null or self.loca == null) return error.Unsupported;
         var points: std.ArrayList(Point) = .empty;
@@ -257,7 +255,7 @@ pub const Font = struct {
 
     const Point = struct { x: f32, y: f32, on: bool };
 
-    fn glyphPoints(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: *std.ArrayList(Point), ends: *std.ArrayList(u16), depth: u32) Error!void {
+    fn glyphPoints(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: *std.ArrayList(Point), ends: *std.ArrayList(u16), depth: u32) !void {
         if (depth > 8 or glyph >= self.num_glyphs) return error.InvalidFont;
         const loca = self.loca.?;
         const glyph_start: usize = if (self.long_loca) try loca.u32At(4 * glyph) else @as(usize, try loca.u16At(2 * glyph)) * 2;
@@ -419,7 +417,7 @@ pub const Font = struct {
         matrix: [4]f32 = .{ 1, 0, 0, 1 },
     };
 
-    fn vary(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: []Point, ends: []const u16) Error!void {
+    fn vary(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: []Point, ends: []const u16) !void {
         const gvar = self.gvar orelse return;
         if (coords.len == 0) return;
         var nonzero = false;
@@ -533,7 +531,7 @@ pub const Font = struct {
         return scalar;
     }
 
-    fn readPoints(allocator: std.mem.Allocator, data: Bytes, cursor: *usize, total: usize) Error!?[]u16 {
+    fn readPoints(allocator: std.mem.Allocator, data: Bytes, cursor: *usize, total: usize) !?[]u16 {
         var count: usize = try data.u8At(cursor.*);
         cursor.* += 1;
         if (count == 0) return null;
@@ -566,7 +564,7 @@ pub const Font = struct {
         return list;
     }
 
-    fn readDeltas(data: Bytes, cursor: *usize, out: []f32) Error!void {
+    fn readDeltas(data: Bytes, cursor: *usize, out: []f32) !void {
         var filled: usize = 0;
         while (filled < out.len) {
             const control = try data.u8At(cursor.*);
@@ -702,7 +700,7 @@ pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coord
     const height: u32 = @intCast(@max(0, top - bottom));
     if (width == 0 or height == 0 or width > 4096 or height > 4096) return .{ .left = left, .top = top, .width = 0, .height = 0, .pixels = &.{} };
     const transform: path.Transform = .{ .a = scale, .b = 0, .c = 0, .d = -scale, .e = -@as(f64, @floatFromInt(left)), .f = @floatFromInt(top) };
-    const mask = path.fillMask(allocator, outline, transform, .nonzero, width, height) catch return error.OutOfMemory;
+    const mask = try path.fillMask(allocator, outline, transform, .nonzero, width, height);
     defer mask.deinit(allocator);
     const pixels = try allocator.alloc(u8, @as(usize, width) * height);
     for (0..height) |y| for (0..width) |x| {
@@ -712,7 +710,7 @@ pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coord
     return .{ .left = left, .top = top, .width = width, .height = height, .pixels = pixels };
 }
 
-fn emitQuadratic(allocator: std.mem.Allocator, points: []const Font.Point, ends: []const u16, out: *path.Path) Error!void {
+fn emitQuadratic(allocator: std.mem.Allocator, points: []const Font.Point, ends: []const u16, out: *path.Path) !void {
     var start: usize = 0;
     for (ends) |end_u16| {
         const end: usize = end_u16;

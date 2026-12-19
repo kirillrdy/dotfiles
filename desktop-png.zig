@@ -193,11 +193,7 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
     }
     var input: std.Io.Reader = .fixed(idat.items);
     var inflate: std.compress.flate.Decompress = .init(&input, .zlib, &.{});
-    const raw = inflate.reader.allocRemaining(allocator, .limited(expected + 1)) catch |err| switch (err) {
-        error.StreamTooLong => return error.InvalidImage,
-        error.OutOfMemory => return error.OutOfMemory,
-        error.ReadFailed => return error.InvalidImage,
-    };
+    const raw = try inflate.reader.allocRemaining(allocator, .limited(expected + 1));
     defer allocator.free(raw);
     if (raw.len < expected) return error.InvalidImage;
 

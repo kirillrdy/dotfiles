@@ -29,7 +29,7 @@ pub fn Dict(comptime K: type, comptime V: type) type {
 
 pub const Properties = Dict([]const u8, Value);
 
-pub fn cloneProperties(allocator: std.mem.Allocator, properties: Properties) error{OutOfMemory}!Properties {
+pub fn cloneProperties(allocator: std.mem.Allocator, properties: Properties) !Properties {
     const entries = try allocator.alloc(Properties.Entry, properties.entries.len);
     var done: usize = 0;
     errdefer {
@@ -76,9 +76,9 @@ pub const Value = union(enum) {
     dict_entry: *const [2]Value,
     variant: *const Value,
 
-    pub fn signatureInto(self: Value, buffer: []u8) error{NoSpaceLeft}![]const u8 {
+    pub fn signatureInto(self: Value, buffer: []u8) ![]const u8 {
         var writer: std.Io.Writer = .fixed(buffer);
-        self.writeSignature(&writer) catch return error.NoSpaceLeft;
+        try self.writeSignature(&writer);
         return writer.buffered();
     }
     fn writeSignature(self: Value, writer: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -116,7 +116,7 @@ pub const Value = union(enum) {
         }
     }
 
-    pub fn clone(self: Value, allocator: std.mem.Allocator) error{OutOfMemory}!Value {
+    pub fn clone(self: Value, allocator: std.mem.Allocator) std.mem.Allocator.Error!Value {
         return switch (self) {
             .string => |v| .{ .string = try allocator.dupe(u8, v) },
             .object_path => |v| .{ .object_path = try allocator.dupe(u8, v) },
@@ -146,7 +146,7 @@ pub const Value = union(enum) {
         };
     }
 
-    fn cloneList(allocator: std.mem.Allocator, values: []const Value) error{OutOfMemory}![]const Value {
+    fn cloneList(allocator: std.mem.Allocator, values: []const Value) ![]const Value {
         const items = try allocator.alloc(Value, values.len);
         var done: usize = 0;
         errdefer {
@@ -808,8 +808,6 @@ fn isWellKnown(name: []const u8) bool {
     return name.len > 0 and name[0] != ':' and !std.mem.eql(u8, name, bus_name);
 }
 
-pub const Error = error{ ConnectionFailed, AuthenticationFailed, ConnectionClosed, InvalidMessage, IoFailed, OutOfMemory, Timeout, Canceled };
-
 const bus_name = "org.freedesktop.DBus";
 const bus_path = "/org/freedesktop/DBus";
 
@@ -840,22 +838,19 @@ pub const Connection = struct {
         no_auto_start: bool = false,
     };
 
-    pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, bus: Bus) Error!*Connection {
+    pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, bus: Bus) !*Connection {
         const variable: []const u8 = if (bus == .session) "DBUS_SESSION_BUS_ADDRESS" else "DBUS_SYSTEM_BUS_ADDRESS";
         const address = environ.get(variable) orelse if (bus == .system) "unix:path=/run/dbus/system_bus_socket" else return error.ConnectionFailed;
         const self = try openAddress(allocator, io, address);
         errdefer self.close();
-        const hello = self.callBlocking(.{ .destination = bus_name, .path = bus_path, .interface = bus_name, .member = "Hello" }, .{}, 25000) catch |err| return switch (err) {
-            error.CallFailed => error.ConnectionFailed,
-            else => |other| other,
-        };
+        const hello = try self.callBlocking(.{ .destination = bus_name, .path = bus_path, .interface = bus_name, .member = "Hello" }, .{}, 25000);
         defer hello.deinit();
-        const name = hello.message().read(struct { []const u8 }) catch return error.InvalidMessage;
+        const name = try hello.message().read(struct { []const u8 });
         self.unique_name = try allocator.dupe(u8, name[0]);
         return self;
     }
 
-    fn openAddress(allocator: std.mem.Allocator, io: std.Io, address: []const u8) Error!*Connection {
+    fn openAddress(allocator: std.mem.Allocator, io: std.Io, address: []const u8) !*Connection {
         var entries = std.mem.splitScalar(u8, address, ';');
         while (entries.next()) |entry| {
             const fd = connectEntry(io, entry) catch continue;
@@ -900,7 +895,7 @@ pub const Connection = struct {
         self.allocator.destroy(self);
     }
 
-    fn authenticate(self: *Connection) Error!void {
+    fn authenticate(self: *Connection) !void {
         var line: [128]u8 = undefined;
         var digits: [16]u8 = undefined;
         const uid = std.fmt.bufPrint(&digits, "{d}", .{linux.getuid()}) catch unreachable;
@@ -913,15 +908,15 @@ pub const Connection = struct {
         _ = try self.readLine(&line);
         try self.writeRaw("BEGIN\r\n");
     }
-    fn writeRaw(self: *Connection, bytes: []const u8) Error!void {
-        std.Io.File.writeStreamingAll(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, self.io, bytes) catch return error.IoFailed;
+    fn writeRaw(self: *Connection, bytes: []const u8) !void {
+        try std.Io.File.writeStreamingAll(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, self.io, bytes);
     }
-    fn readLine(self: *Connection, buffer: []u8) Error![]const u8 {
+    fn readLine(self: *Connection, buffer: []u8) ![]const u8 {
         const io = self.io;
         var len: usize = 0;
         while (len < buffer.len) {
             var buffers = [_][]u8{buffer[len..][0..1]};
-            len += std.Io.File.readStreaming(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, io, &buffers) catch return error.ConnectionClosed;
+            len += try std.Io.File.readStreaming(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, io, &buffers);
             if (len >= 2 and buffer[len - 2] == '\r' and buffer[len - 1] == '\n') return buffer[0 .. len - 2];
         }
         return error.AuthenticationFailed;
@@ -936,12 +931,9 @@ pub const Connection = struct {
         if (self.serial == 0) self.serial = 1;
         return self.serial;
     }
-    fn queue(self: *Connection, header: Message, args: anytype) Error!void {
+    fn queue(self: *Connection, header: Message, args: anytype) !void {
         if (self.closed) return error.ConnectionClosed;
-        var message = encode(self.allocator, header, args) catch |err| return switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            else => error.InvalidMessage,
-        };
+        var message = try encode(self.allocator, header, args);
         defer message.deinit();
         try self.out.appendSlice(self.allocator, message.bytes.items);
         for (message.fds.items) |fd| {
@@ -955,7 +947,7 @@ pub const Connection = struct {
         return .{ .kind = .method_call, .flags = flags | (if (target.no_auto_start) @as(u8, 0x2) else 0), .serial = serial, .destination = target.destination, .path = target.path, .interface = target.interface, .member = target.member, .arena = undefined };
     }
 
-    pub fn call(self: *Connection, target: Call, args: anytype, timeout_ms: u32, handler: ReplyHandler, context: ?*anyopaque) Error!u32 {
+    pub fn call(self: *Connection, target: Call, args: anytype, timeout_ms: u32, handler: ReplyHandler, context: ?*anyopaque) !u32 {
         const serial = self.nextSerial();
         try self.queue(callHeader(serial, 0, target), args);
         try self.pending.append(self.allocator, .{ .serial = serial, .deadline = std.Io.Clock.awake.now(self.io).toMilliseconds() + timeout_ms, .handler = handler, .context = context });
@@ -963,7 +955,7 @@ pub const Connection = struct {
         if (self.source) |source| if (!source.dying) source.arm();
         return serial;
     }
-    pub fn send(self: *Connection, target: Call, args: anytype) Error!void {
+    pub fn send(self: *Connection, target: Call, args: anytype) !void {
         try self.queue(callHeader(self.nextSerial(), no_reply_expected, target), args);
         try self.flush();
     }
@@ -973,33 +965,33 @@ pub const Connection = struct {
             return;
         };
     }
-    pub fn emit(self: *Connection, path: []const u8, interface: []const u8, member: []const u8, args: anytype) Error!void {
+    pub fn emit(self: *Connection, path: []const u8, interface: []const u8, member: []const u8, args: anytype) !void {
         return self.emitTo(null, path, interface, member, args);
     }
-    pub fn emitTo(self: *Connection, destination: ?[]const u8, path: []const u8, interface: []const u8, member: []const u8, args: anytype) Error!void {
+    pub fn emitTo(self: *Connection, destination: ?[]const u8, path: []const u8, interface: []const u8, member: []const u8, args: anytype) !void {
         try self.queue(.{ .kind = .signal, .serial = self.nextSerial(), .destination = destination, .path = path, .interface = interface, .member = member, .arena = undefined }, args);
         try self.flush();
     }
-    pub fn reply(self: *Connection, to: *const Message, args: anytype) Error!void {
+    pub fn reply(self: *Connection, to: *const Message, args: anytype) !void {
         if (to.flags & no_reply_expected != 0) return;
         try self.queue(.{ .kind = .method_return, .serial = self.nextSerial(), .reply_serial = to.serial, .destination = to.sender, .arena = undefined }, args);
         try self.flush();
     }
-    pub fn replyError(self: *Connection, to: *const Message, name: []const u8, text: []const u8) Error!void {
+    pub fn replyError(self: *Connection, to: *const Message, name: []const u8, text: []const u8) !void {
         if (to.flags & no_reply_expected != 0) return;
         try self.queue(.{ .kind = .@"error", .serial = self.nextSerial(), .reply_serial = to.serial, .destination = to.sender, .error_name = name, .arena = undefined }, .{text});
         try self.flush();
     }
 
-    pub fn subscribe(self: *Connection, sender: ?[]const u8, interface: ?[]const u8, member: ?[]const u8, path: ?[]const u8, handler: MessageHandler, context: ?*anyopaque) Error!u32 {
+    pub fn subscribe(self: *Connection, sender: ?[]const u8, interface: ?[]const u8, member: ?[]const u8, path: ?[]const u8, handler: MessageHandler, context: ?*anyopaque) !u32 {
         return self.subscribeArg0(sender, interface, member, path, null, handler, context);
     }
-    pub fn subscribeArg0(self: *Connection, sender: ?[]const u8, interface: ?[]const u8, member: ?[]const u8, path: ?[]const u8, arg0: ?[]const u8, handler: MessageHandler, context: ?*anyopaque) Error!u32 {
+    pub fn subscribeArg0(self: *Connection, sender: ?[]const u8, interface: ?[]const u8, member: ?[]const u8, path: ?[]const u8, arg0: ?[]const u8, handler: MessageHandler, context: ?*anyopaque) !u32 {
         var rule: std.Io.Writer.Allocating = .init(self.allocator);
         defer rule.deinit();
-        rule.writer.writeAll("type='signal'") catch return error.OutOfMemory;
+        try rule.writer.writeAll("type='signal'");
         inline for (.{ .{ "sender", sender }, .{ "interface", interface }, .{ "member", member }, .{ "path", path }, .{ "arg0", arg0 } }) |pair| {
-            if (pair[1]) |value| rule.writer.print(",{s}='{s}'", .{ pair[0], value }) catch return error.OutOfMemory;
+            if (pair[1]) |value| try rule.writer.print(",{s}='{s}'", .{ pair[0], value });
         }
         self.next_id += 1;
         var item: Subscription = .{ .id = self.next_id, .handler = handler, .context = context, .sender = null, .interface = null, .member = null, .path = null, .rule = &.{} };
@@ -1030,7 +1022,7 @@ pub const Connection = struct {
         self.allocator.free(item.rule);
     }
 
-    fn watchName(self: *Connection, name: []const u8) Error!void {
+    fn watchName(self: *Connection, name: []const u8) !void {
         for (self.names.items) |watch| if (std.mem.eql(u8, watch.name, name)) {
             watch.refs += 1;
             return;
@@ -1074,7 +1066,7 @@ pub const Connection = struct {
         watch.setOwner(owner[0]);
     }
 
-    pub fn register(self: *Connection, path: []const u8, interface: []const u8, handler: MessageHandler, context: ?*anyopaque) Error!u32 {
+    pub fn register(self: *Connection, path: []const u8, interface: []const u8, handler: MessageHandler, context: ?*anyopaque) !u32 {
         self.next_id += 1;
         const owned_path = try self.allocator.dupe(u8, path);
         errdefer self.allocator.free(owned_path);
@@ -1083,10 +1075,10 @@ pub const Connection = struct {
         try self.exports.append(self.allocator, .{ .id = self.next_id, .path = owned_path, .interface = owned_interface, .handler = handler, .context = context });
         return self.next_id;
     }
-    pub fn exportObject(self: *Connection, path: []const u8, info: *const InterfaceInfo, handler: ?MessageHandler, get: ?PropertyGetter, context: ?*anyopaque) Error!u32 {
+    pub fn exportObject(self: *Connection, path: []const u8, info: *const InterfaceInfo, handler: ?MessageHandler, get: ?PropertyGetter, context: ?*anyopaque) !u32 {
         return self.exportWritable(path, info, handler, get, null, context);
     }
-    pub fn exportWritable(self: *Connection, path: []const u8, info: *const InterfaceInfo, handler: ?MessageHandler, get: ?PropertyGetter, set: ?PropertySetter, context: ?*anyopaque) Error!u32 {
+    pub fn exportWritable(self: *Connection, path: []const u8, info: *const InterfaceInfo, handler: ?MessageHandler, get: ?PropertyGetter, set: ?PropertySetter, context: ?*anyopaque) !u32 {
         const id = try self.register(path, info.name, handler orelse &ignoreCall, context);
         const item = &self.exports.items[self.exports.items.len - 1];
         item.info = info;
@@ -1097,10 +1089,10 @@ pub const Connection = struct {
     }
     fn ignoreCall(_: ?*anyopaque, _: *const Message) void {}
 
-    pub fn requestName(self: *Connection, name: []const u8, flags: u32) (Error || error{CallFailed})!u32 {
+    pub fn requestName(self: *Connection, name: []const u8, flags: u32) !u32 {
         const result = try self.callBlocking(.{ .destination = bus_name, .path = bus_path, .interface = bus_name, .member = "RequestName" }, .{ name, flags }, 25000);
         defer result.deinit();
-        const code = result.message().read(struct { u32 }) catch return error.InvalidMessage;
+        const code = try result.message().read(struct { u32 });
         return code[0];
     }
     fn findExport(self: *Connection, path: []const u8, interface: []const u8) ?*const Export {
@@ -1118,7 +1110,7 @@ pub const Connection = struct {
         };
     }
 
-    pub fn flush(self: *Connection) Error!void {
+    pub fn flush(self: *Connection) !void {
         while (self.out.items.len > 0) {
             var control: [cmsg.space(max_fds * @sizeOf(i32))]u8 align(cmsg_align) = @splat(0);
             const fd_count = @min(self.out_fds.items.len, max_fds);
@@ -1129,9 +1121,9 @@ pub const Connection = struct {
                 @memcpy(std.mem.bytesAsSlice(i32, cmsg.data(header)), self.out_fds.items[0..fd_count]);
             }
             var data = [_][]const u8{self.out.items};
-            const sent = (try self.io.operate(.{ .net_write = .{ .socket_handle = self.fd, .data = &data, .control = control[0..control_len] } })).net_write catch {
+            const sent = (try self.io.operate(.{ .net_write = .{ .socket_handle = self.fd, .data = &data, .control = control[0..control_len] } })).net_write catch |err| {
                 self.closed = true;
-                return error.IoFailed;
+                return err;
             };
             for (self.out_fds.items[0..fd_count]) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             std.mem.copyForwards(i32, self.out_fds.items[0 .. self.out_fds.items.len - fd_count], self.out_fds.items[fd_count..]);
@@ -1142,20 +1134,16 @@ pub const Connection = struct {
         }
     }
 
-    fn read(self: *Connection, timeout: std.Io.Timeout) Error!bool {
+    fn read(self: *Connection, timeout: std.Io.Timeout) !bool {
         if (self.closed) return error.ConnectionClosed;
         try self.in.ensureUnusedCapacity(self.allocator, 64 * 1024);
         try self.in_fds.ensureUnusedCapacity(self.allocator, max_fds);
         var data = [_][]u8{self.in.unusedCapacitySlice()};
         var control: [cmsg.space(max_fds * @sizeOf(i32))]u8 align(cmsg_align) = undefined;
-        const operation = self.io.operateTimeout(.{ .net_read = .{ .socket_handle = self.fd, .data = &data, .control = &control } }, timeout) catch |err| switch (err) {
-            error.Timeout => return false,
-            error.Canceled => return error.Canceled,
-            error.ConcurrencyUnavailable => return error.IoFailed,
-        };
-        const received = operation.net_read catch {
+        const operation = self.io.operateTimeout(.{ .net_read = .{ .socket_handle = self.fd, .data = &data, .control = &control } }, timeout) catch |err| return if (err == error.Timeout) false else err;
+        const received = operation.net_read catch |err| {
             self.closed = true;
-            return error.IoFailed;
+            return err;
         };
         var messages: cmsg.Iterator = .{ .control = control[0..received.control_len] };
         while (messages.next()) |message| if (message.header.level == linux.SOL.SOCKET and message.header.type == linux.SCM.RIGHTS) {
@@ -1184,9 +1172,9 @@ pub const Connection = struct {
         }
     };
 
-    fn take(self: *Connection, offset: usize) Error!?Owned {
+    fn take(self: *Connection, offset: usize) !?Owned {
         const rest = self.in.items[offset..];
-        const length = (messageLength(rest) catch return error.InvalidMessage) orelse return null;
+        const length = (try messageLength(rest)) orelse return null;
         if (rest.len < length) return null;
         const arena = try self.allocator.create(std.heap.ArenaAllocator);
         arena.* = .init(self.allocator);
@@ -1198,14 +1186,14 @@ pub const Connection = struct {
         std.mem.copyForwards(u8, self.in.items[offset .. self.in.items.len - length], self.in.items[offset + length ..]);
         self.in.items.len -= length;
         const fds = try arena.allocator().dupe(i32, self.in_fds.items);
-        const value = parse(arena.allocator(), bytes, fds) catch return error.InvalidMessage;
+        const value = try parse(arena.allocator(), bytes, fds);
         const used = value.fds.len;
         std.mem.copyForwards(i32, self.in_fds.items[0 .. self.in_fds.items.len - used], self.in_fds.items[used..]);
         self.in_fds.items.len -= used;
         return .{ .arena = arena, .io = self.io, .value = value };
     }
 
-    pub fn callBlocking(self: *Connection, target: Call, args: anytype, timeout_ms: u32) (Error || error{CallFailed})!Owned {
+    pub fn callBlocking(self: *Connection, target: Call, args: anytype, timeout_ms: u32) !Owned {
         const result = try self.callBlockingRaw(target, args, timeout_ms);
         if (result.value.kind == .@"error") {
             result.deinit();
@@ -1213,7 +1201,7 @@ pub const Connection = struct {
         }
         return result;
     }
-    pub fn callBlockingRaw(self: *Connection, target: Call, args: anytype, timeout_ms: u32) Error!Owned {
+    pub fn callBlockingRaw(self: *Connection, target: Call, args: anytype, timeout_ms: u32) !Owned {
         defer if (self.in.items.len > 0) if (self.source) |source| if (source.backlog == 0 and !source.dying) source.loop.later(&source.backlog, source, Source.drain);
         const serial = self.nextSerial();
         try self.queue(callHeader(serial, 0, target), args);
@@ -1223,14 +1211,14 @@ pub const Connection = struct {
         while (true) {
             while (true) {
                 const rest = self.in.items[scanned..];
-                const length = (messageLength(rest) catch return error.InvalidMessage) orelse break;
+                const length = (try messageLength(rest)) orelse break;
                 if (rest.len < length) break;
                 const bytes = rest[0..length];
                 var is_reply = false;
                 if (bytes[1] == 2 or bytes[1] == 3) {
                     var arena: std.heap.ArenaAllocator = .init(self.allocator);
                     defer arena.deinit();
-                    const message = parse(arena.allocator(), bytes, null) catch return error.InvalidMessage;
+                    const message = try parse(arena.allocator(), bytes, null);
                     is_reply = message.reply_serial == serial;
                 }
                 if (is_reply) {
@@ -1244,11 +1232,11 @@ pub const Connection = struct {
         }
     }
 
-    pub fn readAndDispatch(self: *Connection) Error!void {
+    pub fn readAndDispatch(self: *Connection) !void {
         while (try self.read(.{ .duration = .{ .raw = .zero, .clock = .awake } })) {}
         try self.dispatchPending();
     }
-    pub fn dispatchPending(self: *Connection) Error!void {
+    pub fn dispatchPending(self: *Connection) !void {
         if (self.dispatching) return;
         self.dispatching = true;
         defer self.dispatching = false;
@@ -1312,7 +1300,7 @@ pub const Connection = struct {
         const expected = filter orelse return true;
         return value != null and std.mem.eql(u8, expected, value.?);
     }
-    fn routeCall(self: *Connection, message: *const Message) Error!void {
+    fn routeCall(self: *Connection, message: *const Message) !void {
         const path = message.path orelse "";
         const member = message.member orelse "";
         const interface = message.interface;
@@ -1337,13 +1325,13 @@ pub const Connection = struct {
         }
         return self.replyErrorFormat(message, "org.freedesktop.DBus.Error.UnknownMethod", "No such interface “{s}” on object at path {s}", .{ interface orelse "", path });
     }
-    fn replyErrorFormat(self: *Connection, to: *const Message, name: []const u8, comptime format: []const u8, args: anytype) Error!void {
+    fn replyErrorFormat(self: *Connection, to: *const Message, name: []const u8, comptime format: []const u8, args: anytype) !void {
         var buffer: [512]u8 = undefined;
         const text = std.fmt.bufPrint(&buffer, format, args) catch buffer[0..];
         return self.replyError(to, name, text);
     }
 
-    fn properties(self: *Connection, message: *const Message, path: []const u8, member: []const u8) Error!void {
+    fn properties(self: *Connection, message: *const Message, path: []const u8, member: []const u8) !void {
         const invalid = "org.freedesktop.DBus.Error.InvalidArgs";
         if (std.mem.eql(u8, member, "GetAll")) {
             const args = message.read(struct { []const u8 }) catch return self.replyError(message, invalid, "Expected (s)");
@@ -1382,19 +1370,19 @@ pub const Connection = struct {
         return self.replyErrorFormat(message, "org.freedesktop.DBus.Error.UnknownMethod", "No such method “{s}”", .{member});
     }
 
-    fn introspect(self: *Connection, message: *const Message, path: []const u8) Error!void {
+    fn introspect(self: *Connection, message: *const Message, path: []const u8) !void {
         var xml: std.Io.Writer.Allocating = .init(message.arena);
         const w = &xml.writer;
-        w.writeAll(introspection_header) catch return error.OutOfMemory;
+        try w.writeAll(introspection_header);
         var found = false;
         for (self.exports.items) |item| {
             if (!std.mem.eql(u8, item.path, path)) continue;
             found = true;
             if (item.info) |info| {
-                w.print("  {s}\n", .{info.xml}) catch return error.OutOfMemory;
-            } else w.print("  <interface name=\"{s}\"/>\n", .{item.interface}) catch return error.OutOfMemory;
+                try w.print("  {s}\n", .{info.xml});
+            } else try w.print("  <interface name=\"{s}\"/>\n", .{item.interface});
         }
-        if (found) w.writeAll(standard_interfaces) catch return error.OutOfMemory;
+        if (found) try w.writeAll(standard_interfaces);
         const prefix_len = if (std.mem.eql(u8, path, "/")) 1 else path.len + 1;
         var children: std.ArrayList([]const u8) = .empty;
         for (self.exports.items) |item| {
@@ -1406,10 +1394,10 @@ pub const Connection = struct {
                 if (std.mem.eql(u8, seen, child)) break;
             } else {
                 try children.append(message.arena, child);
-                w.print("  <node name=\"{s}\"/>\n", .{child}) catch return error.OutOfMemory;
+                try w.print("  <node name=\"{s}\"/>\n", .{child});
             }
         }
-        w.writeAll("</node>\n") catch return error.OutOfMemory;
+        try w.writeAll("</node>\n");
         return self.reply(message, .{xml.written()});
     }
 
@@ -1453,12 +1441,12 @@ fn connectEntry(io: std.Io, entry: []const u8) !i32 {
         if (!std.mem.eql(u8, key, "path") and !std.mem.eql(u8, key, "abstract")) continue;
         abstract = std.mem.eql(u8, key, "abstract");
         const value: std.Uri.Component = .{ .percent_encoded = pair[eq + 1 ..] };
-        path_len = (std.mem.print(path[@intFromBool(abstract) .. path.len - 1], "{f}", .{std.fmt.alt(value, .formatRaw)}) catch return error.Unsupported).len;
+        path_len = (try std.mem.print(path[@intFromBool(abstract) .. path.len - 1], "{f}", .{std.fmt.alt(value, .formatRaw)})).len;
     }
     if (path_len == 0) return error.Unsupported;
     const endpoint = path[0 .. @intFromBool(abstract) + path_len];
-    const address = std.Io.net.UnixAddress.init(endpoint) catch return error.ConnectionFailed;
-    const stream = address.connect(io) catch return error.ConnectionFailed;
+    const address = try std.Io.net.UnixAddress.init(endpoint);
+    const stream = try address.connect(io);
     return stream.socket.handle;
 }
 
@@ -1497,7 +1485,7 @@ pub const NameWatcher = struct {
     vanished: *const fn (context: ?*anyopaque) void,
     context: ?*anyopaque,
 
-    pub fn create(connection: *Connection, name: []const u8, appeared: *const fn (?*anyopaque, []const u8) void, vanished: *const fn (?*anyopaque) void, context: ?*anyopaque) Error!*NameWatcher {
+    pub fn create(connection: *Connection, name: []const u8, appeared: *const fn (?*anyopaque, []const u8) void, vanished: *const fn (?*anyopaque) void, context: ?*anyopaque) !*NameWatcher {
         const allocator = connection.allocator;
         const self = try allocator.create(NameWatcher);
         errdefer allocator.destroy(self);

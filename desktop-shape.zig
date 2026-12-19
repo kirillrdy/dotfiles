@@ -10,7 +10,6 @@ const std = @import("std");
 const opentype = @import("desktop-opentype.zig");
 
 const Bytes = opentype.Bytes;
-const Error = opentype.Error;
 const tag = opentype.tag;
 
 pub const Glyph = struct {
@@ -106,7 +105,7 @@ fn nonzero(coords: []const f32) bool {
     return false;
 }
 
-fn hvarDelta(hvar: Bytes, glyph: u32, coords: []const f32) Error!f32 {
+fn hvarDelta(hvar: Bytes, glyph: u32, coords: []const f32) !f32 {
     const store = try hvar.from(try hvar.u32At(4));
     const map_offset = try hvar.u32At(8);
     var outer: u32 = 0;
@@ -132,7 +131,7 @@ fn varDelta(store: Bytes, outer: u16, inner: u16, coords: []const f32) f32 {
     return varDeltaChecked(store, outer, inner, coords) catch 0;
 }
 
-fn varDeltaChecked(store: Bytes, outer: u16, inner: u16, coords: []const f32) Error!f32 {
+fn varDeltaChecked(store: Bytes, outer: u16, inner: u16, coords: []const f32) !f32 {
     if (outer == 0xffff and inner == 0xffff) return 0;
     const regions = try store.from(try store.u32At(2));
     if (outer >= try store.u16At(6)) return 0;
@@ -185,7 +184,7 @@ fn coverage(table: Bytes, glyph: u32) ?u16 {
     return coverageChecked(table, glyph) catch null;
 }
 
-fn coverageChecked(table: Bytes, glyph: u32) Error!?u16 {
+fn coverageChecked(table: Bytes, glyph: u32) !?u16 {
     const format = try table.u16At(0);
     const count = try table.u16At(2);
     var low: usize = 0;
@@ -213,7 +212,7 @@ fn classOf(table: Bytes, glyph: u32) u16 {
     return classChecked(table, glyph) catch 0;
 }
 
-fn classChecked(table: Bytes, glyph: u32) Error!u16 {
+fn classChecked(table: Bytes, glyph: u32) !u16 {
     switch (try table.u16At(0)) {
         1 => {
             const start = try table.u16At(2);
@@ -438,7 +437,7 @@ const Shaper = struct {
         item.substituted = true;
     }
 
-    fn substitute(self: *Shaper, kind: u16, sub: Bytes, i: usize) Error!?usize {
+    fn substitute(self: *Shaper, kind: u16, sub: Bytes, i: usize) !?usize {
         const glyph = self.buffer.items[i].glyph;
         switch (kind) {
             1 => {
@@ -500,7 +499,7 @@ const Shaper = struct {
         }
     }
 
-    fn chainedContext(self: *Shaper, sub: Bytes, i: usize) Error!?usize {
+    fn chainedContext(self: *Shaper, sub: Bytes, i: usize) !?usize {
         if (try sub.u16At(0) != 3) return null;
         const backtrack = try sub.u16At(2);
         const input_at = 4 + 2 * @as(usize, backtrack);
@@ -519,7 +518,7 @@ const Shaper = struct {
 
     /// Applies a contextual rule's nested lookups at their input positions,
     /// keeping the positions in step when a ligature shortens the buffer.
-    fn applyRecords(self: *Shaper, positions: *[max_context]usize, matched: usize, records: Bytes, record_count: usize) Error!?usize {
+    fn applyRecords(self: *Shaper, positions: *[max_context]usize, matched: usize, records: Bytes, record_count: usize) !?usize {
         var count: isize = @intCast(matched);
         var end: isize = @intCast(positions[matched - 1] + 1);
         for (0..record_count) |r| {
@@ -585,7 +584,7 @@ const Shaper = struct {
         return 2 * @as(usize, @popCount(format & 0xff));
     }
 
-    fn applyValue(self: *Shaper, base: Bytes, format: u16, record: Bytes, item: *Info) Error!void {
+    fn applyValue(self: *Shaper, base: Bytes, format: u16, record: Bytes, item: *Info) !void {
         var at: usize = 0;
         if (format & 0x01 != 0) {
             item.x_offset +|= self.em(try record.i16At(at));
@@ -611,7 +610,7 @@ const Shaper = struct {
         if (format & 0x40 != 0) item.x_advance +|= self.deviceDelta(base, try record.u16At(at));
     }
 
-    fn position(self: *Shaper, kind: u16, sub: Bytes, i: usize) Error!?usize {
+    fn position(self: *Shaper, kind: u16, sub: Bytes, i: usize) !?usize {
         const items = self.buffer.items;
         const glyph = items[i].glyph;
         switch (kind) {
