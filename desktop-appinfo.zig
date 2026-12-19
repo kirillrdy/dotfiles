@@ -384,24 +384,13 @@ pub fn lookup(resources: *Resources, id: []const u8) ?*App {
     return null;
 }
 
-const AssociationDir = struct {
-    lists: []KeyFile,
-    cache: ?KeyFile = null,
-
-    fn deinit(self: *AssociationDir, allocator: std.mem.Allocator) void {
-        for (self.lists) |*file| file.deinit();
-        allocator.free(self.lists);
-        if (self.cache) |*file| file.deinit();
-    }
-};
-
-fn freeAssociationDirs(allocator: std.mem.Allocator, dirs: []AssociationDir) void {
-    for (dirs) |*dir| dir.deinit(allocator);
-    allocator.free(dirs);
+fn freeKeyFiles(allocator: std.mem.Allocator, files: []KeyFile) void {
+    for (files) |*file| file.deinit();
+    allocator.free(files);
 }
 
-/// Free the result with `freeAssociationDirs`.
-fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) ![]AssociationDir {
+/// The mimeapps.list files, most important first. Free the result with `freeKeyFiles`.
+fn associationLists(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) ![]KeyFile {
     var desktops: std.ArrayList([]const u8) = .empty;
     defer {
         for (desktops.items) |desktop| allocator.free(desktop);
@@ -414,39 +403,23 @@ fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std
     };
     const application_dirs = try applicationDirectories(environ, allocator, dirs);
     defer freeStrings(allocator, application_dirs);
-    var bases: std.ArrayList(struct { path: []const u8, applications: bool }) = .empty;
+    var bases: std.ArrayList([]const u8) = .empty;
     defer bases.deinit(allocator);
-    try bases.append(allocator, .{ .path = dirs.config, .applications = false });
+    try bases.append(allocator, dirs.config);
     const config = environ.get("XDG_CONFIG_DIRS") orelse "";
     var config_dirs = std.mem.splitScalar(u8, if (config.len > 0) config else "/etc/xdg", ':');
-    while (config_dirs.next()) |dir| if (dir.len > 0) try bases.append(allocator, .{ .path = std.mem.trimEnd(u8, dir, "/"), .applications = false });
-    for (application_dirs) |dir| try bases.append(allocator, .{ .path = dir, .applications = true });
-    var result: std.ArrayList(AssociationDir) = .empty;
+    while (config_dirs.next()) |dir| if (dir.len > 0) try bases.append(allocator, std.mem.trimEnd(u8, dir, "/"));
+    try bases.appendSlice(allocator, application_dirs);
+    var lists: std.ArrayList(KeyFile) = .empty;
     errdefer {
-        for (result.items) |*dir| dir.deinit(allocator);
-        result.deinit(allocator);
+        for (lists.items) |*file| file.deinit();
+        lists.deinit(allocator);
     }
-    try result.ensureTotalCapacity(allocator, bases.items.len);
     for (bases.items) |base| {
-        var lists: std.ArrayList(KeyFile) = .empty;
-        errdefer {
-            for (lists.items) |*file| file.deinit();
-            lists.deinit(allocator);
-        }
-        for (desktops.items) |desktop| try appendKeyFile(allocator, io, &lists, "{s}/{s}-mimeapps.list", .{ base.path, desktop });
-        try appendKeyFile(allocator, io, &lists, "{s}/mimeapps.list", .{base.path});
-        var cache: ?KeyFile = null;
-        if (base.applications) {
-            const path = try std.fmt.allocPrint(allocator, "{s}/mimeinfo.cache", .{base.path});
-            defer allocator.free(path);
-            cache = KeyFile.load(allocator, io, path, 4 << 20);
-        }
-        result.appendAssumeCapacity(.{
-            .lists = try lists.toOwnedSlice(allocator),
-            .cache = cache,
-        });
+        for (desktops.items) |desktop| try appendKeyFile(allocator, io, &lists, "{s}/{s}-mimeapps.list", .{ base, desktop });
+        try appendKeyFile(allocator, io, &lists, "{s}/mimeapps.list", .{base});
     }
-    return result.toOwnedSlice(allocator);
+    return lists.toOwnedSlice(allocator);
 }
 
 fn appendKeyFile(allocator: std.mem.Allocator, io: std.Io, lists: *std.ArrayList(KeyFile), comptime format: []const u8, args: anytype) !void {
@@ -506,34 +479,26 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
     const ancestry: ?[]const []const u8 = if (db) |value| try value.ancestry(gpa, content_type) else null;
     defer if (ancestry) |owned| gpa.free(owned);
     const types = ancestry orelse &.{content_type};
-    const dirs = try associationDirs(gpa, resources.io, resources.environ, resources.dirs());
-    defer freeAssociationDirs(gpa, dirs);
+    const lists = try associationLists(gpa, resources.io, resources.environ, resources.dirs());
+    defer freeKeyFiles(gpa, lists);
     const apps = resources.apps();
     var blocklist: Ids = .{};
     defer blocklist.deinit(gpa);
     var results: Ids = .{};
     defer results.deinit(gpa);
     for (types) |mime| {
-        for (dirs) |dir| for (dir.lists) |*file| {
+        for (lists) |*file| {
             var defaults = associated(file, "Default Applications", mime, db);
             while (defaults.next()) |id| if (!results.has(id)) try results.add(gpa, id);
-        };
-        for (dirs) |dir| {
-            for (dir.lists) |*file| {
-                var added = associated(file, "Added Associations", mime, db);
-                while (added.next()) |id| {
-                    if (!blocklist.has(id) and !results.has(id)) try results.add(gpa, id);
-                }
-                var removed = associated(file, "Removed Associations", mime, db);
-                while (removed.next()) |id| {
-                    if (!blocklist.has(id) and !results.has(id)) try blocklist.add(gpa, id);
-                }
+        }
+        for (lists) |*file| {
+            var added = associated(file, "Added Associations", mime, db);
+            while (added.next()) |id| {
+                if (!blocklist.has(id) and !results.has(id)) try results.add(gpa, id);
             }
-            if (dir.cache) |*cache| {
-                var cached = associated(cache, "MIME Cache", mime, db);
-                while (cached.next()) |id| {
-                    if (!blocklist.has(id) and !results.has(id)) try results.add(gpa, id);
-                }
+            var removed = associated(file, "Removed Associations", mime, db);
+            while (removed.next()) |id| {
+                if (!blocklist.has(id) and !results.has(id)) try blocklist.add(gpa, id);
             }
         }
         for (apps) |app| {
