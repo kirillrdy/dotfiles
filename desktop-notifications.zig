@@ -358,8 +358,7 @@ pub const Service = struct {
         notice.resident = hintBool(hints, "resident");
         if (hintString(hints, "desktop-entry")) |entry| {
             const id = try std.fmt.allocPrint(allocator, "{s}.desktop", .{entry});
-            if (@import("desktop-appinfo.zig").lookup(self.environ, self.allocator, self.resources, id)) |info| {
-                defer info.unref();
+            if (@import("desktop-appinfo.zig").lookup(self.resources, id)) |info| {
                 notice.app = try allocator.dupe(u8, info.name);
                 if (info.icon) |icon| notice.icon = try allocator.dupe(u8, icon);
             }

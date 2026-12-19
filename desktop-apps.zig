@@ -86,7 +86,6 @@ pub const Launcher = struct {
         self.visible.clearRetainingCapacity();
         for (self.entries.items) |item| {
             item.tile.deinit(self.allocator);
-            item.info.unref();
             self.allocator.free(item.folded);
             self.allocator.destroy(item);
         }
@@ -102,17 +101,11 @@ pub const Launcher = struct {
         errdefer self.allocator.destroy(item);
         const folded = try std.ascii.allocLowerString(self.allocator, info.name);
         errdefer self.allocator.free(folded);
-        item.* = .{ .info = info.ref(), .name = info.name, .folded = folded };
-        errdefer item.info.unref();
+        item.* = .{ .info = info, .name = info.name, .folded = folded };
         try self.entries.append(item);
     }
     pub fn load(self: *Launcher) !void {
-        const all = try appinfo.all(self.allocator, self.resources);
-        defer {
-            for (all) |info| info.unref();
-            self.allocator.free(all);
-        }
-        for (all) |info| try self.add(info);
+        for (appinfo.all(self.resources)) |info| try self.add(info);
         self.refresh();
     }
     pub fn searchText(self: *const Launcher) []const u8 {
@@ -507,13 +500,14 @@ test "overview search navigates results from the end of the query" {
     defer launcher.deinit();
     launcher.bind();
     launcher.overview_search = true;
-    for (0..3) |index| {
+    var created: [3]*App = undefined;
+    for (&created, 0..) |*slot, index| {
         var buffer: [128]u8 = undefined;
         const source = try std.fmt.bufPrint(&buffer, "[Desktop Entry]\nType=Application\nName=Editor {d}\nExec=true\n", .{index});
-        const info = (try App.parse(std.testing.allocator, std.testing.io, &env.map, source, "", null)) orelse return error.AppInfoCreationFailed;
-        defer info.unref();
-        try launcher.add(info);
+        slot.* = (try App.parse(std.testing.allocator, std.testing.io, &env.map, source, "", null)) orelse return error.AppInfoCreationFailed;
+        try launcher.add(slot.*);
     }
+    defer for (created) |info| info.destroy();
     try launcher.setSearch("Editor");
     try std.testing.expectEqual(@as(usize, 3), launcher.visible.items.len);
 

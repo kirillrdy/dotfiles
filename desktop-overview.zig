@@ -1213,10 +1213,9 @@ const Windows = struct {
         window.icon = null;
         var filename: [1024]u8 = undefined;
         const info = if (std.fmt.bufPrint(&filename, "{s}.desktop", .{window.app_id})) |path|
-            appinfo.lookup(self.environ, self.allocator, self.resources, path) orelse appinfo.lookup(self.environ, self.allocator, self.resources, window.app_id)
+            appinfo.lookup(self.resources, path) orelse appinfo.lookup(self.resources, window.app_id)
         else |_|
             null;
-        defer if (info) |app| app.unref();
         window.icon = icons.loadApp(self.resources, self.allocator, if (info) |app| app.icon else null, 128, null, "application-x-executable");
     }
 };
@@ -1441,8 +1440,8 @@ test "overview geometry remains finite for an unconfigured or tiny output" {
     for ([_][2]f64{ .{ 0, 0 }, .{ 1, 1 }, .{ 12, 20 } }) |size| {
         const geometry = picker.Geometry.init(size[0], size[1], 112, 4);
         for ([_]f64{ geometry.strip_height, geometry.thumbnail_width, geometry.thumbnail_height, geometry.stage_y, geometry.stage_height }) |value| try std.testing.expect(std.math.isFinite(value));
-    try std.testing.expect(geometry.strip_height >= 0);
-    try std.testing.expect(geometry.stage_height >= 1);
+        try std.testing.expect(geometry.strip_height >= 0);
+        try std.testing.expect(geometry.stage_height >= 1);
     }
 }
 
@@ -1492,7 +1491,6 @@ const native_dash = struct {
         pub fn deinit(self: *Item, allocator: std.mem.Allocator) void {
             allocator.free(self.title);
             if (self.window_id) |id| allocator.free(id);
-            if (self.app) |app| app.unref();
             if (self.fallback) |image| allocator.free(image.pixels);
             if (self.pixels) |image| allocator.free(image.pixels);
         }
@@ -1542,7 +1540,7 @@ const native_dash = struct {
             const id = if (window_id) |value| try self.allocator.dupe(u8, value) else null;
             errdefer if (id) |value| self.allocator.free(value);
             try self.items.ensureUnusedCapacity(self.allocator, 1);
-            self.items.appendAssumeCapacity(.{ .title = owned, .window_id = id, .app = if (app) |info| info.ref() else null, .fallback = if (fallback) |image| decode.clone(self.allocator, image) else null, .icon = if (app) |info| info.icon else null });
+            self.items.appendAssumeCapacity(.{ .title = owned, .window_id = id, .app = app, .fallback = if (fallback) |image| decode.clone(self.allocator, image) else null, .icon = if (app) |info| info.icon else null });
         }
         pub fn relayout(self: *View, width: u32, height: u32) void {
             self.layout = Layout.init(width, height, self.items.items.len);

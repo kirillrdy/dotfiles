@@ -7,6 +7,7 @@ const paths = @import("desktop-paths.zig");
 const icons = @import("desktop-icons.zig");
 const mime = @import("desktop-mime.zig");
 const datetime = @import("desktop-datetime.zig");
+const appinfo = @import("desktop-appinfo.zig");
 
 pub const Resources = struct {
     allocator: std.mem.Allocator,
@@ -15,6 +16,7 @@ pub const Resources = struct {
     loaded_dirs: Once(paths.Dirs) = .{},
     loaded_mime: Once(?*mime.Database) = .{},
     loaded_zone: Once(datetime.Zone) = .{},
+    loaded_apps: Once([]*appinfo.App) = .{},
     icon_theme: ?icons.Resolver = null,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Resources {
@@ -23,6 +25,7 @@ pub const Resources = struct {
 
     pub fn deinit(self: *Resources) void {
         if (self.icon_theme) |*theme| theme.deinit();
+        if (self.loaded_apps.loaded()) |value| appinfo.freeAll(self.allocator, value.*);
         if (self.loaded_zone.loaded()) |value| value.deinit();
         if (self.loaded_mime.loaded()) |value| if (value.*) |database| database.deinit();
         if (self.loaded_dirs.loaded()) |value| value.deinit();
@@ -56,6 +59,14 @@ pub const Resources = struct {
     pub fn iconTheme(self: *Resources) ?*icons.Resolver {
         if (self.icon_theme == null) self.icon_theme = icons.userTheme(self.allocator, self.io, self.environ, self.dirs()) catch return null;
         return &self.icon_theme.?;
+    }
+
+    pub fn apps(self: *Resources) []*appinfo.App {
+        return self.loaded_apps.get(self, loadApps).*;
+    }
+
+    fn loadApps(self: *Resources) []*appinfo.App {
+        return appinfo.loadAll(self.allocator, self) catch &.{};
     }
 };
 

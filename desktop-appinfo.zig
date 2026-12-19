@@ -4,9 +4,8 @@
 //! visibility rules, Exec field codes and command-line parsing, and launching
 //! either by executing the command or by D-Bus activation.
 //!
-//! Applications are reference counted and owned by their callers. The catalog
-//! of installed applications is cached for the main thread and rescanned when
-//! an application directory changes.
+//! Applications are kept in a single list owned by `Resources` and borrowed
+//! by callers.
 const std = @import("std");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
@@ -14,10 +13,9 @@ const paths = @import("desktop-paths.zig");
 const KeyFile = @import("desktop-keyfile.zig").KeyFile;
 const Resources = @import("desktop-resources.zig").Resources;
 
-/// One desktop entry. Every string and list is owned and freed by the last `unref`.
+/// One desktop entry. Entries in `Resources.apps()` live until `Resources.deinit`.
 pub const App = struct {
     allocator: std.mem.Allocator,
-    refs: u32 = 1,
     id: []const u8 = "",
     filename: ?[]const u8 = null,
     name: []const u8 = "Unnamed",
@@ -30,17 +28,7 @@ pub const App = struct {
     dbus_activatable: bool = false,
     mime_types: []const []const u8 = &.{},
 
-    pub fn ref(self: *App) *App {
-        self.refs += 1;
-        return self;
-    }
-
-    pub fn unref(self: *App) void {
-        self.refs -= 1;
-        if (self.refs == 0) self.destroy();
-    }
-
-    fn destroy(self: *App) void {
+    pub fn destroy(self: *App) void {
         const gpa = self.allocator;
         gpa.free(self.id);
         if (self.filename) |value| gpa.free(value);
@@ -467,7 +455,12 @@ fn freeStrings(allocator: std.mem.Allocator, strings: []const []const u8) void {
     allocator.free(strings);
 }
 
-pub fn all(gpa: std.mem.Allocator, resources: *Resources) ![]*App {
+pub fn freeAll(gpa: std.mem.Allocator, apps: []*App) void {
+    for (apps) |app| app.destroy();
+    gpa.free(apps);
+}
+
+pub fn loadAll(gpa: std.mem.Allocator, resources: *Resources) ![]*App {
     const directories = try applicationDirectories(resources.environ, gpa, resources.dirs());
     defer freeStrings(gpa, directories);
     var seen: std.StringHashMapUnmanaged(void) = .empty;
@@ -478,11 +471,15 @@ pub fn all(gpa: std.mem.Allocator, resources: *Resources) ![]*App {
     }
     var apps: std.ArrayList(*App) = .empty;
     errdefer {
-        for (apps.items) |app| app.unref();
+        for (apps.items) |app| app.destroy();
         apps.deinit(gpa);
     }
     for (directories) |directory| try collect(gpa, resources.io, resources.environ, directory, "", &seen, &apps);
     return apps.toOwnedSlice(gpa);
+}
+
+pub fn all(resources: *Resources) []*App {
+    return resources.apps();
 }
 
 fn collect(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, directory: []const u8, prefix: []const u8, seen: *std.StringHashMapUnmanaged(void), apps: *std.ArrayList(*App)) !void {
@@ -512,47 +509,20 @@ fn collect(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Envir
         defer gpa.free(data);
         const app = try App.parse(gpa, io, environ, data, id, full) orelse continue;
         if (app.hidden) {
-            app.unref();
+            app.destroy();
             continue;
         }
         apps.append(gpa, app) catch |err| {
-            app.unref();
+            app.destroy();
             return err;
         };
     }
 }
 
-pub fn lookup(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, resources: *Resources, id: []const u8) ?*App {
+pub fn lookup(resources: *Resources, id: []const u8) ?*App {
     if (!std.mem.endsWith(u8, id, ".desktop") or std.mem.indexOfScalar(u8, id, '/') != null) return null;
-    const io = resources.io;
-    const directories = applicationDirectories(environ, gpa, resources.dirs()) catch return null;
-    defer freeStrings(gpa, directories);
-    const relative = gpa.dupe(u8, id) catch return null;
-    defer gpa.free(relative);
-    for (directories) |directory| {
-        const dashes = std.mem.count(u8, id, "-");
-        if (dashes > 12) continue;
-        var choice: u32 = 0;
-        while (choice < @as(u32, 1) << @intCast(dashes)) : (choice += 1) {
-            var bit: u5 = 0;
-            for (relative, id) |*byte, original| {
-                byte.* = original;
-                if (original != '-') continue;
-                if (choice & (@as(u32, 1) << bit) != 0) byte.* = '/';
-                bit += 1;
-            }
-            const full = std.fmt.allocPrint(gpa, "{s}/{s}", .{ directory, relative }) catch return null;
-            defer gpa.free(full);
-            if (paths.kind(io, full) != .file) continue;
-            const data = paths.readFile(gpa, io, full, 1 << 20) catch continue;
-            defer gpa.free(data);
-            const app = (App.parse(gpa, io, environ, data, id, full) catch return null) orelse return null;
-            if (app.hidden) {
-                app.unref();
-                return null;
-            }
-            return app;
-        }
+    for (resources.apps()) |app| {
+        if (std.mem.eql(u8, app.id, id)) return app;
     }
     return null;
 }
@@ -681,11 +651,8 @@ fn declares(app: *const App, mime: []const u8, db: ?*const @import("desktop-mime
 
 fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8) ?*App {
     const apps = allFor(gpa, resources, content_type) catch return null;
-    defer {
-        for (apps) |app| app.unref();
-        gpa.free(apps);
-    }
-    return if (apps.len > 0) apps[0].ref() else null;
+    defer gpa.free(apps);
+    return if (apps.len > 0) apps[0] else null;
 }
 
 /// Desktop file IDs with owned copies, in insertion order.
@@ -713,11 +680,7 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
     var associations = try associationDirs(gpa, resources.io, resources.environ, resources.dirs());
     defer associations.deinit(gpa);
     const dirs = associations.dirs;
-    const apps = try all(gpa, resources);
-    defer {
-        for (apps) |app| app.unref();
-        gpa.free(apps);
-    }
+    const apps = all(resources);
     var blocklist: Ids = .{};
     defer blocklist.deinit(gpa);
     var results: Ids = .{};
@@ -752,12 +715,9 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
         }
     }
     var found: std.ArrayList(*App) = .empty;
-    errdefer {
-        for (found.items) |app| app.unref();
-        found.deinit(gpa);
-    }
+    errdefer found.deinit(gpa);
     for (results.items.items) |id| for (apps) |app| if (std.mem.eql(u8, app.id, id)) {
-        try found.append(gpa, app.ref());
+        try found.append(gpa, app);
         break;
     };
     return found.toOwnedSlice(gpa);
@@ -790,7 +750,6 @@ pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem
         const db = resources.mimeDatabase() orelse return error.NoHandler;
         break :blk defaultFor(gpa, resources, db.forFile(io, path)) orelse return error.NoHandler;
     };
-    defer app.unref();
     var launch_options = options;
     const list = [_][]const u8{uri};
     launch_options.uris = &list;
@@ -841,7 +800,7 @@ test "Exec field codes expand like GIO" {
         \\Icon=mine.png
         \\Exec=sh -c "echo %%" %F %u %i %c %k --flag=%d
     , "mine.desktop", "/tmp/mine dir/mine.desktop")).?;
-    defer app.unref();
+    defer app.destroy();
     try std.testing.expectEqualStrings("mine", app.icon.?);
     var none: []const []const u8 = &.{};
     const args = try app.argvFor(std.testing.allocator, &none);
