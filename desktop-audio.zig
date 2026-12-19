@@ -1,4 +1,5 @@
-//! Direct PipeWire audio control and event-driven discovery on the main context.
+//! Volume and mute of the default PipeWire sink and source, which WirePlumber
+//! picks; read and written over the native protocol on the main context.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
@@ -12,9 +13,6 @@ const pw_registry = struct {
         fn decode(allocator: std.mem.Allocator, bytes: []const u8) !std.json.Parsed(Device) {
             if (bytes.len > 64 * 1024) return error.InvalidDefaultDevice;
             return std.json.parseFromSlice(Device, allocator, bytes, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
-        }
-        pub fn encode(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
-            return std.json.Stringify.valueAlloc(allocator, Device{ .name = name }, .{});
         }
 
         pub const Defaults = struct {
@@ -56,12 +54,9 @@ const pw_registry = struct {
 
         test "default device metadata handles escaping, unknown fields and invalid names" {
             const allocator = std.testing.allocator;
-            const name = "speakers \"USB\" \\ output\n日本語";
-            const json = try encode(allocator, name);
-            defer allocator.free(json);
-            const device = try decode(allocator, json);
+            const device = try decode(allocator, "{\"name\":\"speakers \\\"USB\\\" \\\\ output\\n日本語\"}");
             defer device.deinit();
-            try std.testing.expectEqualStrings(name, device.value.name);
+            try std.testing.expectEqualStrings("speakers \"USB\" \\ output\n日本語", device.value.name);
             const extra = try decode(allocator, "{\"other\":42,\"name\":\"sink\"}");
             defer extra.deinit();
             try std.testing.expectEqualStrings("sink", extra.value.name);
@@ -319,24 +314,6 @@ const pw_registry = struct {
             };
             return null;
         }
-        pub fn setDefault(self: *Registry, output: bool, name: []const u8) bool {
-            const connection = self.connection orelse return false;
-            for (self.objects.items) |object| if (object.kind == .metadata) {
-                const json = defaults.encode(self.allocator, name) catch return false;
-                defer self.allocator.free(json);
-                const message = connection.begin();
-                message.int(0);
-                message.string(if (output) "default.configured.audio.sink" else "default.configured.audio.source");
-                message.string("Spa:String:JSON");
-                message.string(json);
-                _ = connection.end(object.proxy, spa.PW_METADATA_METHOD_SET_PROPERTY) catch {
-                    self.failed = true;
-                    return false;
-                };
-                return true;
-            };
-            return false;
-        }
         pub fn sync(self: *Registry) ?u64 {
             const connection = self.connection orelse return null;
             const sequence: i32 = @bitCast(0x40000000 | (connection.sequence & 0x3fffffff));
@@ -511,37 +488,15 @@ const pw_registry = struct {
         try std.testing.expectEqual(@as(u64, 2), registry_value.completed);
     }
 };
-pub const Class = enum { output, input, playback, recording };
 pub const State = struct { percent: f64, muted: bool = false };
-pub const Node = struct {
-    id: u32,
-    class: Class,
-    title: [256]u8 = @splat(0),
-    name: [256]u8 = @splat(0),
-    state: ?State = null,
-    is_default: bool = false,
-    running: bool = false,
-    capture_sink: bool = false,
-};
-pub const Target = union(enum) { output, input, id: u32 };
-pub const Change = union(enum) { volume: f64, mute: bool, toggle, step: i16, default };
+pub const Target = enum { output, input };
+pub const Change = union(enum) { volume: f64, mute: bool, toggle, step: i16 };
 pub const Result = union(enum) { value: State, failure: anyerror };
 pub const Completion = *const fn (?*anyopaque, Result) void;
-fn copy(buffer: []u8, text: ?[]const u8) void {
-    const source = text orelse return;
-    @memcpy(buffer[0..@min(buffer.len - 1, source.len)], source[0..@min(buffer.len - 1, source.len)]);
-}
-fn classOf(text: []const u8) ?Class {
-    for ([_][]const u8{ "Audio/Sink", "Audio/Source", "Stream/Output/Audio", "Stream/Input/Audio" }, [_]Class{ .output, .input, .playback, .recording }) |name, class| {
-        if (std.mem.eql(u8, text, name)) return class;
-    }
-    return null;
-}
-fn isTrue(value: ?[]const u8) bool {
-    return if (value) |slice| std.mem.eql(u8, slice, "true") else false;
-}
-fn isActiveRecording(item: Node) bool {
-    return item.class == .recording and item.running and !item.capture_sink;
+fn isActiveRecording(object: *const pw_registry.Object) bool {
+    if (object.kind != .node or !object.running) return false;
+    if (!std.mem.eql(u8, object.property("media.class") orelse "", "Stream/Input/Audio")) return false;
+    return !std.mem.eql(u8, object.property("stream.capture.sink") orelse "", "true");
 }
 pub const Service = struct {
     allocator: std.mem.Allocator,
@@ -551,7 +506,6 @@ pub const Service = struct {
     owner: *devices.Service,
     registry: ?*pw_registry.Registry = null,
     calls: std.ArrayList(*Call) = .empty,
-    nodes: std.ArrayList(Node) = .empty,
     timer: u32 = 0,
     idle: u32 = 0,
     epoch: u64 = 0,
@@ -575,7 +529,6 @@ pub const Service = struct {
     fn unref(self: *Service) void {
         self.refs -= 1;
         if (self.refs == 0) {
-            self.nodes.deinit(self.allocator);
             self.calls.deinit(self.allocator);
             self.allocator.destroy(self);
         }
@@ -586,7 +539,6 @@ pub const Service = struct {
         self.loop.cancel(&self.idle);
         if (self.registry) |registry| registry.destroy();
         self.registry = null;
-        self.nodes.clearRetainingCapacity();
         for (self.calls.items) |call| call.wake();
     }
     fn maintain(self: *Service) bool {
@@ -608,68 +560,38 @@ pub const Service = struct {
             }
             self.ready = registry.ready;
         }
-        self.rebuild();
         for (self.calls.items) |call| call.wake();
         self.notify();
     }
     fn notify(self: *Service) void {
         if (!self.stopped) self.owner.audioChanged();
     }
-    fn defaultId(self: *Service, class: []const u8) u32 {
-        const registry = self.registry orelse return std.math.maxInt(u32);
-        const name = registry.defaultName(std.mem.eql(u8, class, "Audio/Sink")) orelse return std.math.maxInt(u32);
+    /// The registry id of the default sink or source, as WirePlumber chose it.
+    fn defaultId(self: *Service, target: Target) ?u32 {
+        if (!self.ready) return null;
+        const registry = self.registry orelse return null;
+        const name = registry.defaultName(target == .output) orelse return null;
+        const class = if (target == .output) "Audio/Sink" else "Audio/Source";
         for (registry.objects.items) |object| {
             if (object.kind != .node) continue;
             const node_name = object.property("node.name") orelse continue;
             const media = object.property("media.class") orelse continue;
             if (std.mem.eql(u8, node_name, name) and std.mem.eql(u8, media, class)) return object.id;
         }
-        return std.math.maxInt(u32);
-    }
-    fn rebuild(self: *Service) void {
-        self.nodes.clearRetainingCapacity();
-        if (!self.ready) return;
-        const registry = self.registry orelse return;
-        const output = self.defaultId("Audio/Sink");
-        const input = self.defaultId("Audio/Source");
-        for (registry.objects.items) |object| {
-            if (object.kind != .node) continue;
-            const media = object.property("media.class") orelse continue;
-            const class = classOf(media) orelse continue;
-            var entry = Node{ .id = object.id, .class = class, .state = self.volume(object.id), .is_default = object.id == output or object.id == input, .running = object.running, .capture_sink = isTrue(object.property("stream.capture.sink")) };
-            copy(&entry.name, object.property("node.name"));
-            const title_keys: [4][]const u8 = if (class == .playback or class == .recording) .{ "application.name", "node.description", "node.nick", "node.name" } else .{ "node.description", "application.name", "node.nick", "node.name" };
-            for (title_keys) |key| {
-                if (object.property(key)) |title| {
-                    copy(&entry.title, title);
-                    break;
-                }
-            }
-            self.nodes.append(self.allocator, entry) catch @panic("out of memory");
-        }
+        return null;
     }
     pub fn activeRecording(self: *const Service) bool {
         if (!self.ready) return false;
-        for (self.nodes.items) |item| if (isActiveRecording(item)) return true;
+        const registry = self.registry orelse return false;
+        for (registry.objects.items) |object| if (isActiveRecording(object)) return true;
         return false;
-    }
-    pub fn node(self: *Service, wanted: Target) ?Node {
-        if (!self.ready) return null;
-        const id = switch (wanted) {
-            .output => self.defaultId("Audio/Sink"),
-            .input => self.defaultId("Audio/Source"),
-            .id => |id| id,
-        };
-        for (self.nodes.items) |item| if (item.id == id) return item;
-        return null;
     }
     fn volume(self: *Service, id: u32) ?State {
         var control = Mixer.read(self.registry orelse return null, id) orelse return null;
         return .{ .percent = control.percent(), .muted = control.muted };
     }
     pub fn state(self: *Service, wanted: Target) ?State {
-        const item = self.node(wanted) orelse return null;
-        return self.volume(item.id);
+        return self.volume(self.defaultId(wanted) orelse return null);
     }
     pub fn cancel(self: *Service, data: ?*anyopaque) void {
         for (self.calls.items) |call| if (call.data == data) {
@@ -678,36 +600,24 @@ pub const Service = struct {
         };
     }
     pub fn apply(self: *Service, wanted: Target, change: Change, callback: Completion, data: ?*anyopaque) void {
-        const item = self.node(wanted) orelse return callback(data, .{ .failure = error.AudioUnavailable });
-        var ok: i32 = 0;
-        var expected: ?State = null;
-        if (change == .default) {
-            switch (item.class) {
-                .output, .input => {},
-                else => return callback(data, .{ .failure = error.InvalidDefaultDevice }),
-            }
-            ok = @intFromBool(self.registry.?.setDefault(item.class == .output, std.mem.sliceTo(&item.name, 0)));
-        } else {
-            const current = self.state(wanted) orelse return callback(data, .{ .failure = error.AudioUnavailable });
-            expected = current;
-            switch (change) {
-                .volume => |percent| expected.?.percent = std.math.clamp(percent, 0, 100),
-                .step => |delta| {
-                    expected.?.percent = std.math.clamp(current.percent + @as(f64, @floatFromInt(delta)), 0, 100);
-                    expected.?.muted = false;
-                },
-                .mute => |muted| expected.?.muted = muted,
-                .toggle => expected.?.muted = !current.muted,
-                .default => unreachable,
-            }
-            if (change == .volume and !std.math.isFinite(change.volume)) return callback(data, .{ .failure = error.InvalidVolume });
-            var control = Mixer.read(self.registry.?, item.id) orelse return callback(data, .{ .failure = error.AudioUnavailable });
-            ok = @intFromBool(control.write(if (change == .volume or change == .step) expected.?.percent else null, if (change == .volume) null else expected.?.muted));
+        const id = self.defaultId(wanted) orelse return callback(data, .{ .failure = error.AudioUnavailable });
+        if (change == .volume and !std.math.isFinite(change.volume)) return callback(data, .{ .failure = error.InvalidVolume });
+        var control = Mixer.read(self.registry.?, id) orelse return callback(data, .{ .failure = error.AudioUnavailable });
+        var expected: State = .{ .percent = control.percent(), .muted = control.muted };
+        switch (change) {
+            .volume => |percent| expected.percent = std.math.clamp(percent, 0, 100),
+            .step => |delta| {
+                expected.percent = std.math.clamp(expected.percent + @as(f64, @floatFromInt(delta)), 0, 100);
+                expected.muted = false;
+            },
+            .mute => |muted| expected.muted = muted,
+            .toggle => expected.muted = !expected.muted,
         }
-        if (ok == 0) return callback(data, .{ .failure = error.AudioWriteRejected });
+        if (!control.write(if (change == .volume or change == .step) expected.percent else null, if (change == .volume) null else expected.muted))
+            return callback(data, .{ .failure = error.AudioWriteRejected });
         const ticket = self.registry.?.sync() orelse return callback(data, .{ .failure = error.AudioWriteRejected });
         const call = self.allocator.create(Call) catch @panic("out of memory");
-        call.* = .{ .service = self, .epoch = self.epoch, .target = .{ .id = item.id }, .ticket = ticket, .expected = expected, .default_class = if (change == .default) item.class else null, .callback = callback, .data = data, .deadline = std.Io.Clock.awake.now(self.io).toMicroseconds() + 4_000_000 };
+        call.* = .{ .service = self, .epoch = self.epoch, .id = id, .ticket = ticket, .expected = expected, .callback = callback, .data = data, .deadline = std.Io.Clock.awake.now(self.io).toMicroseconds() + 4_000_000 };
         self.refs += 1;
         self.calls.append(self.allocator, call) catch @panic("out of memory");
         call.wake();
@@ -716,10 +626,9 @@ pub const Service = struct {
 const Call = struct {
     service: *Service,
     epoch: u64,
-    target: Target,
+    id: u32,
     ticket: u64,
-    expected: ?State,
-    default_class: ?Class,
+    expected: State,
     callback: Completion,
     data: ?*anyopaque,
     cancelled: bool = false,
@@ -738,15 +647,11 @@ const Call = struct {
         const now = std.Io.Clock.awake.now(self.service.io).toMicroseconds();
         if (now >= self.deadline) return self.finish(.{ .failure = error.AudioTimedOut });
         const registry = self.service.registry.?;
-        if (registry.find(self.target.id) == null) return self.finish(.{ .failure = error.AudioUnavailable });
+        if (registry.find(self.id) == null) return self.finish(.{ .failure = error.AudioUnavailable });
         const remaining: u32 = @intCast(@max(@as(i64, 1), @divTrunc(self.deadline - now + 999, 1000)));
         if (registry.completed < self.ticket) return self.service.loop.after(&self.source, remaining, self, poll);
-        const actual = self.service.state(self.target) orelse return self.service.loop.after(&self.source, remaining, self, poll);
-        const confirmed = if (self.expected) |expected|
-            @abs(actual.percent - expected.percent) < 0.01 and actual.muted == expected.muted
-        else
-            self.service.defaultId(if (self.default_class.? == .output) "Audio/Sink" else "Audio/Source") == self.target.id;
-        if (confirmed) self.finish(.{ .value = actual }) else self.service.loop.after(&self.source, remaining, self, poll);
+        const actual = self.service.volume(self.id) orelse return self.service.loop.after(&self.source, remaining, self, poll);
+        if (@abs(actual.percent - self.expected.percent) < 0.01 and actual.muted == self.expected.muted) self.finish(.{ .value = actual }) else self.service.loop.after(&self.source, remaining, self, poll);
     }
     fn finish(self: *Call, answer: Result) void {
         const service = self.service;
@@ -766,13 +671,17 @@ comptime {
     _ = pw_registry;
 }
 
-test "audio media classes are explicit" {
-    try std.testing.expectEqual(Class.recording, classOf("Stream/Input/Audio").?);
-    try std.testing.expectEqual(@as(?Class, null), classOf("Video/Source"));
-    try std.testing.expect(isActiveRecording(.{ .id = 1, .class = .recording, .running = true }));
-    try std.testing.expect(!isActiveRecording(.{ .id = 2, .class = .recording, .running = false }));
-    try std.testing.expect(!isActiveRecording(.{ .id = 3, .class = .recording, .running = true, .capture_sink = true }));
-    try std.testing.expect(!isActiveRecording(.{ .id = 4, .class = .playback, .running = true }));
+test "only running, non-loopback capture streams count as recording" {
+    const allocator = std.testing.allocator;
+    var object = pw_registry.Object{ .allocator = allocator, .registry = undefined, .id = 1, .kind = .node, .proxy = 2, .running = true };
+    defer object.properties.deinit(allocator);
+    try object.properties.entries.append(allocator, .{ .key = try allocator.dupe(u8, "media.class"), .value = try allocator.dupe(u8, "Stream/Input/Audio") });
+    try std.testing.expect(isActiveRecording(&object));
+    object.running = false;
+    try std.testing.expect(!isActiveRecording(&object));
+    object.running = true;
+    try object.properties.entries.append(allocator, .{ .key = try allocator.dupe(u8, "stream.capture.sink"), .value = try allocator.dupe(u8, "true") });
+    try std.testing.expect(!isActiveRecording(&object));
 }
 
 const Mixer = struct {

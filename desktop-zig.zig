@@ -200,7 +200,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(allocator, io, environ, loop, args[1..]));
     if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(allocator, io, environ, loop, args[1..]));
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | overview-corner | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | ping\n       desktop-zig lock | screenshot | emoji\n       desktop-zig secrets | secrets-login | audio-session\n       desktop-zig power [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | overview-corner | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | ping\n       desktop-zig lock | screenshot | emoji\n       desktop-zig secrets | secrets-login\n       desktop-zig power [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -232,10 +232,6 @@ pub fn main(init: std.process.Init) !void {
         }
         if (length == 0 or length > 4096) return error.InvalidPassword;
         return @import("desktop-secrets.zig").loginUnlock(allocator, io, environ, password[0..length]);
-    }
-    if (std.mem.eql(u8, args[1], "audio-session")) {
-        if (args.len != 2) return error.InvalidAudioSessionArguments;
-        return @import("desktop-audio-session.zig").run(allocator, io, environ);
     }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
     if (handle == null) return forward(allocator, io, environ, args[1..]);

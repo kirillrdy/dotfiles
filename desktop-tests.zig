@@ -178,9 +178,6 @@ test {
     _ = @import("desktop-portal-options.zig");
     _ = @import("desktop-audio.zig");
     _ = @import("desktop-audio-pod.zig");
-    _ = @import("desktop-audio-cards.zig");
-    _ = @import("desktop-audio-session.zig");
-    _ = @import("desktop-alsa.zig");
     _ = @import("desktop-battery.zig").critical;
     _ = @import("desktop-backlight.zig");
     _ = @import("desktop-network.zig");

@@ -19,16 +19,12 @@ pub const Sound = struct {
     closed: bool = false,
     operations: usize = 0,
     timer: u32 = 0,
-    layout: ?u64 = null,
     message: ?[]u8 = null,
     failed: bool = false,
-    refreshing: bool = false,
     flushing: bool = false,
-    feedback: audio.Feedback,
     pub fn create(allocator: std.mem.Allocator, window: *host.Window, settings: *Settings, shared: ?*audio.Service) !*Sound {
         const self = try allocator.create(Sound);
-        self.* = .{ .allocator = allocator, .feedback = .{ .allocator = allocator, .io = window.io, .environ = window.environ }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .settings = settings, .service = shared };
-        self.view.test_enabled = @import("options").SOUND_FILE.len > 0;
+        self.* = .{ .allocator = allocator, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .settings = settings, .service = shared };
         self.refresh() catch self.renderFailure();
         return self;
     }
@@ -38,7 +34,6 @@ pub const Sound = struct {
         self.view.focus = null;
         self.view.hover = null;
         self.view.pressed = null;
-        self.view.expanded = null;
     }
     pub fn destroy(self: *Sound) void {
         std.debug.assert(self.closed and self.operations == 0);
@@ -56,7 +51,6 @@ pub const Sound = struct {
         self.tooltip.hide(self.window.loop);
         if (self.service) |service| service.cancel(self);
         self.window.loop.cancel(&self.timer);
-        self.feedback.deinit();
         self.service = null;
     }
     fn setMessage(self: *Sound, message: []const u8) !void {
@@ -76,63 +70,20 @@ pub const Sound = struct {
         self.setMessage("Unable to render sound settings") catch {};
         self.window.redraw();
     }
-    fn append(self: *Sound, target: audio.Target, title: []const u8, class: ?audio.Class, device: bool) !void {
-        const copy = try self.allocator.dupe(u8, if (std.unicode.utf8ValidateSlice(title)) title else "Unnamed audio device");
-        errdefer self.allocator.free(copy);
-        try self.view.rows.append(self.allocator, .{ .target = target, .title = copy, .class = class, .device = device });
-    }
     pub fn refresh(self: *Sound) !void {
-        if (self.closed or self.refreshing or self.flushing) return;
-        self.refreshing = true;
-        defer self.refreshing = false;
+        if (self.closed or self.flushing) return;
         const service = self.service orelse {
             try self.setMessage("Audio service unavailable");
             self.window.redraw();
             return;
         };
-        var hash = std.hash.Wyhash.init(0);
-        for (service.nodes.items) |entry| {
-            hash.update(std.mem.asBytes(&entry.id));
-            hash.update(std.mem.asBytes(&entry.class));
-            hash.update(std.mem.sliceTo(&entry.title, 0));
-            hash.update(std.mem.sliceTo(&entry.name, 0));
-        }
-        const layout = hash.final();
-        if (self.layout == null or self.layout.? != layout) {
-            self.flushVolumes();
-            self.view.invalidate(self.allocator);
-            for (self.view.rows.items) |row| self.allocator.free(row.title);
-            self.view.rows.clearRetainingCapacity();
-            self.layout = null;
-            self.view.focus = null;
-            self.view.hover = null;
-            self.view.pressed = null;
-            self.view.expanded = null;
-            try self.append(.output, "Output Volume", null, false);
-            try self.append(.input, "Input Volume", null, false);
-            for ([_]audio.Class{ .output, .input, .playback, .recording }) |class| {
-                for (service.nodes.items) |*entry| {
-                    if (entry.class != class) continue;
-                    try self.append(.{ .id = entry.id }, std.mem.sliceTo(&entry.title, 0), class, class == .output or class == .input);
-                }
-            }
-            self.layout = layout;
-        }
-        for (self.view.rows.items) |*row| {
-            row.state = service.state(row.target);
-            row.is_default = if (service.node(row.target)) |node| node.is_default else false;
-        }
+        for (&self.view.rows) |*row| row.state = service.state(row.target);
         if (!service.ready) try self.setMessage("Audio service unavailable") else if (!self.failed) try self.setMessage("");
-        self.view.offset = std.math.clamp(self.view.offset, 0, self.view.maxOffset());
         self.window.redraw();
     }
     pub fn setVolume(self: *Sound, index: usize, value: f64) void {
-        const target: sound_view.Target = .{ .row = index };
-        if (self.closed or !self.view.active(target) or !std.math.isFinite(value)) return;
-        const service = self.service orelse return;
-        const node = service.node(self.view.rows.items[index].target) orelse return;
-        self.view.rows.items[index].pending_target = .{ .id = node.id };
-        self.view.rows.items[index].pending = @round(std.math.clamp(value, 0, 100));
+        if (self.closed or !self.view.active(.{ .row = index }) or !std.math.isFinite(value)) return;
+        self.view.rows[index].pending = @round(std.math.clamp(value, 0, 100));
         self.window.loop.after(&self.timer, 150, self, volumeTimeout);
         self.window.redraw();
     }
@@ -143,53 +94,19 @@ pub const Sound = struct {
         self.window.loop.cancel(&self.timer);
         self.flushing = true;
         defer self.flushing = false;
-        for (self.view.rows.items) |*row| if (row.pending) |value| {
-            const target = row.pending_target orelse row.target;
+        for (&self.view.rows) |*row| if (row.pending) |value| {
             row.pending = null;
-            row.pending_target = null;
-            self.apply(target, .{ .volume = value });
+            self.apply(row.target, .{ .volume = value });
         };
     }
     pub fn activate(self: *Sound, target: sound_view.Target) void {
         if (self.closed or !self.view.active(target)) return;
         switch (target.control) {
-            .wifi_nav, .network_nav, .sound_nav, .power_nav => return self.settings.navigateSound(target.control),
-            .close => return self.close(),
-            .levels => return self.showPage(.levels),
-            .back => return self.showPage(.sound),
-            .device => {
-                self.view.expanded = if (self.view.expanded == target.row) null else target.row;
-                self.view.option_cursor = 0;
-                while (self.view.optionAt(self.view.option_cursor)) |i| : (self.view.option_cursor += 1) {
-                    if (self.view.rows.items[i].is_default) break;
-                }
-                if (self.view.optionAt(self.view.option_cursor) == null) self.view.option_cursor = 0;
-                self.window.redraw();
-                return;
-            },
-            .test_sound => return self.feedback.play(@import("options").SOUND_FILE),
-            else => {},
-        }
-        const row = self.view.rows.items[target.row];
-        switch (target.control) {
+            .wifi_nav, .network_nav, .sound_nav, .power_nav => self.settings.navigateSound(target.control),
+            .close => self.close(),
+            .mute => self.apply(self.view.rows[target.row].target, .toggle),
             .volume => {},
-            .mute => self.apply(row.target, .{ .mute = !row.state.?.muted }),
-            .default => {
-                self.view.focus = .{ .row = self.view.expanded.?, .control = .device };
-                self.view.expanded = null;
-                self.apply(row.target, .default);
-            },
-            else => unreachable,
         }
-    }
-    pub fn showPage(self: *Sound, page: sound_view.Page) void {
-        self.view.page = page;
-        self.view.offset = 0;
-        self.view.expanded = null;
-        self.view.focus = null;
-        self.view.pressed = null;
-        self.view.hover = null;
-        self.window.redraw();
     }
     fn apply(self: *Sound, target: audio.Target, change: audio.Change) void {
         if (self.closed) return;
@@ -209,7 +126,6 @@ pub const Sound = struct {
             .value => {},
         }
         self.refresh() catch self.renderFailure();
-        self.window.redraw();
     }
     pub fn paint(self: *Sound, target: wire.Pixels) !void {
         const scale = self.window.surface.?.buffer_scale;
@@ -220,21 +136,9 @@ pub const Sound = struct {
             self.view.width = width;
         }
         self.view.viewport_height = height;
-        self.view.offset = std.math.clamp(self.view.offset, 0, self.view.maxOffset());
         try self.view.prepare(self.allocator, scale);
         self.view.paint(self.allocator, target);
         try self.tooltip.paint(self.allocator, target, &self.view.renderer, scale);
-    }
-    fn focus(self: *Sound) void {
-        if (self.view.focus) |target| {
-            const rect = self.view.rect(target);
-            if (target.control != .close and target.control != .back and target.control != .wifi_nav and target.control != .network_nav and target.control != .sound_nav and target.control != .power_nav) {
-                if (rect.y < 54) self.view.offset = @max(0, self.view.offset + rect.y - 54);
-                if (rect.y + rect.height > @as(f64, @floatFromInt(self.view.viewport_height)) - 16) self.view.offset += rect.y + rect.height - @as(f64, @floatFromInt(self.view.viewport_height)) + 16;
-                self.view.offset = std.math.clamp(self.view.offset, 0, self.view.maxOffset());
-            }
-        }
-        self.window.redraw();
     }
     pub fn pointerButton(self: *Sound, pressed: bool, x: f64, y: f64) void {
         if (self.closed or self.window.closing) return;
@@ -252,12 +156,6 @@ pub const Sound = struct {
             return;
         }
         const target = self.view.hit(x, y);
-        if (self.view.expanded != null and target == null) {
-            self.view.expanded = null;
-            self.view.pressed = null;
-            self.window.redraw();
-            return;
-        }
         self.view.pressed = target;
         self.view.focus = target;
         self.view.hover = target;
@@ -278,13 +176,8 @@ pub const Sound = struct {
         self.view.hover = self.view.hit(x, y);
         var value_buffer: [32]u8 = undefined;
         const tooltip: ?[]const u8 = if (self.view.hover) |t| switch (t.control) {
-            .volume => std.fmt.bufPrint(&value_buffer, "{d:.0}%", .{self.view.rows.items[t.row].pending orelse self.view.rows.items[t.row].state.?.percent}) catch null,
-            .mute => if (self.view.rows.items[t.row].state.?.muted) "Unmute" else "Mute",
-            .test_sound => "Play a sound through the selected output device",
-            .device => "Select a device",
-            .default => self.view.rows.items[t.row].title,
-            .levels => "Adjust volume for individual applications",
-            .back => "Back",
+            .volume => std.fmt.bufPrint(&value_buffer, "{d:.0}%", .{self.view.rows[t.row].pending orelse self.view.rows[t.row].state.?.percent}) catch null,
+            .mute => if (self.view.rows[t.row].state.?.muted) "Unmute" else "Mute",
             .close => "Close",
             .wifi_nav => "Wi-Fi",
             .network_nav => "Network",
@@ -314,34 +207,17 @@ pub const Sound = struct {
     pub fn handleKey(self: *Sound, symbol: u32, modifiers: keyboard.Modifiers) bool {
         if (self.closed or self.window.closing) return false;
         self.tooltip.hide(self.window.loop);
-        if (self.view.expanded != null) {
-            switch (symbol) {
-                0xff1b, 0xff09, 0xfe20 => self.view.expanded = null,
-                0xff52 => self.view.option_cursor -|= 1,
-                0xff54 => if (self.view.optionAt(self.view.option_cursor + 1) != null) {
-                    self.view.option_cursor += 1;
-                },
-                0xff50 => self.view.option_cursor = 0,
-                0xff57 => {
-                    while (self.view.optionAt(self.view.option_cursor + 1) != null) self.view.option_cursor += 1;
-                },
-                0x20, 0xff0d, 0xff8d => if (self.view.optionAt(self.view.option_cursor)) |i| self.activate(.{ .row = i, .control = .default }),
-                else => return false,
-            }
-            self.window.redraw();
-            return true;
-        }
         switch (symbol) {
-            0xff1b => if (self.view.page == .levels) self.showPage(.sound) else self.close(),
+            0xff1b => self.close(),
             0xff09, 0xfe20 => {
                 self.view.moveFocus(modifiers & keyboard.shift != 0 or symbol == 0xfe20);
-                self.focus();
+                self.window.redraw();
             },
             0x20, 0xff0d, 0xff8d => if (self.view.focus) |target| self.activate(target),
             0xff51, 0xff53, 0xff52, 0xff54, 0xff50, 0xff57 => {
                 const target = self.view.focus orelse return false;
                 if (target.control != .volume or !self.view.active(target)) return false;
-                const row = self.view.rows.items[target.row];
+                const row = self.view.rows[target.row];
                 const current = row.pending orelse row.state.?.percent;
                 const value = switch (symbol) {
                     0xff50 => @as(f64, 0),
@@ -355,15 +231,6 @@ pub const Sound = struct {
             else => return false,
         }
         return true;
-    }
-    pub fn scrolled(self: *Sound, _: *wire.Surface, axis: u32, amount: f64) void {
-        if (self.closed or self.window.closing or axis != 0) return;
-        self.tooltip.hide(self.window.loop);
-        const delta = amount * 4;
-        if (self.view.expanded != null) {
-            if (delta > 0 and self.view.optionAt(self.view.option_cursor + 1) != null) self.view.option_cursor += 1 else if (delta < 0) self.view.option_cursor -|= 1;
-        } else self.view.offset = std.math.clamp(self.view.offset + delta, 0, self.view.maxOffset());
-        self.window.redraw();
     }
 };
 const network = @import("desktop-network.zig");
@@ -500,7 +367,7 @@ pub const Settings = struct {
         switch (control) {
             .wifi_nav => self.showPage(.wifi),
             .network_nav => self.showPage(.network),
-            .sound_nav => self.sound.?.showPage(.sound),
+            .sound_nav => {},
             .power_nav => self.showPage(.power),
             else => unreachable,
         }
@@ -523,7 +390,7 @@ pub const Settings = struct {
     }
     fn scrolled(form: *native.Form, surface: *wire.Surface, axis: u32, delta: f64) void {
         const self = active(form) orelse return;
-        if (self.mode == .sound) self.sound.?.scrolled(surface, axis, delta) else self.form_input.scroll.?(self.ui, surface, axis, delta);
+        if (self.mode != .sound) self.form_input.scroll.?(self.ui, surface, axis, delta);
     }
     fn symbolEvent(form: *native.Form, surface: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
         const self = active(form) orelse return true;

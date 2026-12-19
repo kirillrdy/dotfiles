@@ -95,7 +95,7 @@ pkgs.testers.runNixOSTest {
         wlr-randr
       ];
       fonts.packages = [ pkgs.dejavu_fonts ];
-      # A virtual ALSA card for the audio session to open.
+      # A virtual ALSA card for WirePlumber to open.
       boot.kernelModules = [
         "snd-dummy"
         "mac80211_hwsim"
@@ -269,15 +269,12 @@ pkgs.testers.runNixOSTest {
         # The shell hands its display to the user manager before graphical-session.target starts.
         machine.succeed(user("systemctl --user show-environment | grep -x WAYLAND_DISPLAY=wayland-0"))
 
-    with subtest("the audio session opens ALSA cards, picks the default sink and links streams"):
-        machine.wait_until_succeeds(user("systemctl --user is-active desktop-audio-session.service"))
-        machine.wait_until_succeeds(user("pw-dump | grep -F '\"node.name\": \"alsa_output.platform-snd_dummy'"), timeout=30)
-        machine.wait_until_succeeds(user("pw-metadata 0 default.audio.sink | grep -F alsa_output.platform-snd_dummy"))
-        machine.succeed(user("pw-dump | grep -F '\"media.class\": \"Audio/Device\"'"))
+    with subtest("WirePlumber picks the ALSA card as the default sink and links streams"):
+        machine.wait_until_succeeds(user("systemctl --user is-active wireplumber.service"))
+        machine.wait_until_succeeds(user("pw-metadata 0 default.audio.sink | grep -F alsa_output"), timeout=30)
         machine.succeed(user("systemd-run --user --unit=test-playback pw-cat --playback --raw /dev/zero"))
-        machine.wait_until_succeeds(user("pw-link -l | grep -F -e '-> alsa_output.platform-snd_dummy'"))
+        machine.wait_until_succeeds(user("pw-link -l | grep -F -e '-> alsa_output'"))
         machine.succeed(user("systemctl --user stop test-playback.service"))
-        print(machine.succeed("journalctl --no-pager _SYSTEMD_USER_UNIT=desktop-audio-session.service"))
 
     with subtest("media keys change the volume of the default sink"):
         machine.succeed(user("pactl set-sink-volume @DEFAULT_SINK@ 40%"))
