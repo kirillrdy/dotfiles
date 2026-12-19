@@ -275,7 +275,7 @@ fn copyBytes(io: std.Io, environ: *const std.process.Environ.Map, data: []const 
     if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
     const mem = std.Io.File{ .handle = @intCast(created), .flags = .{ .nonblocking = false } };
     defer mem.close(io);
-    mem.writePositionalAll(io, data, 0) catch return error.ClipboardFailed;
+    try mem.writePositionalAll(io, data, 0);
     var fds: [2]linux.fd_t = undefined;
     if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return error.ClipboardFailed;
     defer std.Io.File.close(.{ .handle = fds[0], .flags = .{ .nonblocking = false } }, io);

@@ -57,7 +57,7 @@ const Mapping = struct {
     fn create(io: std.Io, fd: i32, offset: u32, size: u32) !Mapping {
         if (size == 0) return error.InvalidMemory;
         const file = std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
-        const file_size = file.length(io) catch return error.InvalidMemory;
+        const file_size = try file.length(io);
         if (@as(u64, offset) + size > file_size) return error.InvalidMemory;
         const page = std.heap.pageSize();
         const start = offset - offset % page;
@@ -134,7 +134,7 @@ pub const Node = struct {
             std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         };
         _ = linux.fcntl(self.wake[1], linux.F.SETFL, @as(u32, @bitCast(linux.O{ .NONBLOCK = true })));
-        self.connection = wire.Connection.connect(allocator, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } }) catch return error.PipeWireUnavailable;
+        self.connection = try wire.Connection.connect(allocator, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } });
         errdefer self.connection.destroy();
         self.proxy = self.connection.newId();
         try self.announce(properties, options.format);

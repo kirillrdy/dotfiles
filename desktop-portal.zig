@@ -85,7 +85,7 @@ const Server = struct {
         errdefer self.introspection.deinit();
         errdefer self.deinit();
         try self.start();
-        if ((connection.requestName("org.freedesktop.portal.Desktop", 4) catch return error.PortalNameUnavailable) != 1) return error.PortalNameUnavailable;
+        if ((try connection.requestName("org.freedesktop.portal.Desktop", 4)) != 1) return error.PortalNameUnavailable;
         return self;
     }
 
@@ -132,9 +132,9 @@ const Server = struct {
     fn getClient(self: *Server, sender: []const u8) !*Client {
         for (self.clients.items) |item| if (std.mem.eql(u8, item.sender, sender)) return item;
         if (self.clients.items.len >= 128) return error.TooManyClients;
-        const reply = self.connection.callBlocking(.{ .destination = bus, .path = bus_path, .interface = bus, .member = "GetConnectionUnixProcessID" }, .{sender}, 1000) catch return error.UnknownClient;
+        const reply = try self.connection.callBlocking(.{ .destination = bus, .path = bus_path, .interface = bus, .member = "GetConnectionUnixProcessID" }, .{sender}, 1000);
         defer reply.deinit();
-        const pid = (reply.message().read(struct { u32 }) catch return error.UnknownClient)[0];
+        const pid = (try reply.message().read(struct { u32 }))[0];
         var buffer: [128]u8 = undefined;
         const flatpak = try std.fmt.bufPrint(&buffer, "/proc/{d}/root/.flatpak-info", .{pid});
         const io = self.io;
@@ -143,7 +143,7 @@ const Server = struct {
             return error.SandboxedClientUnsupported;
         } else |err| if (err != error.FileNotFound) return error.CannotIdentifyClient;
         const environ = try std.fmt.bufPrint(&buffer, "/proc/{d}/environ", .{pid});
-        const contents = @import("desktop-paths.zig").readFile(self.allocator, io, environ, 1 << 20) catch return error.CannotIdentifyClient;
+        const contents = try @import("desktop-paths.zig").readFile(self.allocator, io, environ, 1 << 20);
         defer self.allocator.free(contents);
         var entries = std.mem.splitScalar(u8, contents, 0);
         while (entries.next()) |entry| if (std.mem.startsWith(u8, entry, "SNAP=")) return error.SandboxedClientUnsupported;
@@ -480,11 +480,11 @@ fn openRemote(environ: *const std.process.Environ.Map, server: *Server, client_i
     const remote: []const u8 = environ.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
     var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
     const socket_path = if (std.mem.startsWith(u8, remote, "/"))
-        std.fmt.bufPrint(&path_buf, "{s}", .{remote}) catch return error.SocketPathTooLong
+        try std.fmt.bufPrint(&path_buf, "{s}", .{remote})
     else
-        std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, remote }) catch return error.SocketPathTooLong;
-    const address = std.Io.net.UnixAddress.init(socket_path) catch return error.SocketPathTooLong;
-    var stream = address.connect(server.io) catch return error.PipeWireUnavailable;
+        try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, remote });
+    const address = try std.Io.net.UnixAddress.init(socket_path);
+    var stream = try address.connect(server.io);
     defer stream.close(server.io);
     server.connection.reply(message, .{dbus.Fd{ .value = stream.socket.handle }}) catch {};
 }
@@ -514,7 +514,7 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         const proc_path = try std.fmt.bufPrint(&proc_buf, "/proc/self/fd/{d}", .{fd});
         const files = @import("desktop-paths.zig");
         var target_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const target_len = std.Io.Dir.cwd().readLink(server.io, proc_path, &target_buf) catch return error.InvalidFileDescriptor;
+        const target_len = try std.Io.Dir.cwd().readLink(server.io, proc_path, &target_buf);
         const target = target_buf[0..target_len];
         if (!std.mem.startsWith(u8, target, "/")) return error.InvalidFileDescriptor;
         var filename: []const u8 = target;

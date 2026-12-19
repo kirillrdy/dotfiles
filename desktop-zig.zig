@@ -251,7 +251,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, args[1], "greeter")) {
         if (args.len > 3) return error.InvalidGreeterArguments;
-        const dm_fd: i32 = if (args.len == 3) std.fmt.parseInt(i32, args[2], 10) catch return error.InvalidGreeterArguments else -1;
+        const dm_fd: i32 = if (args.len == 3) try std.fmt.parseInt(i32, args[2], 10) else -1;
         return @import("desktop-greeter.zig").run(allocator, io, environ, loop, &resources, dm_fd);
     }
     if (std.mem.eql(u8, args[1], "secrets")) {
@@ -276,9 +276,9 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
     if (handle == null) return forward(allocator, io, environ, args[1..]);
-    const bus = dbus.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
+    const bus = try dbus.acquire(allocator, io, environ, loop, .session);
     defer dbus.release(bus);
-    if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return error.AlreadyRunning;
+    if ((try bus.connection.requestName(shell_name, 4)) != 1) return error.AlreadyRunning;
     var introspection = try dbus.Introspection.parse(allocator, shell_xml);
     defer introspection.deinit();
     var session = Session{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources, .bus = bus, .media = .init(allocator, io, environ, loop), .screenshots = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources }, .dialogs = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources } };
@@ -314,7 +314,7 @@ fn announceSession(allocator: std.mem.Allocator, environ: *const std.process.Env
     for (session_variables) |name| if (environ.get(name)) |value| {
         assignments.appendAssumeCapacity(try std.fmt.allocPrint(allocator, "{s}={s}", .{ name, value }));
     } else unset.appendAssumeCapacity(name);
-    const reply = connection.callBlocking(.{ .destination = "org.freedesktop.systemd1", .path = "/org/freedesktop/systemd1", .interface = "org.freedesktop.systemd1.Manager", .member = "UnsetAndSetEnvironment" }, .{ @as([]const []const u8, unset.items), @as([]const []const u8, assignments.items) }, 10000) catch return error.SessionEnvironmentFailed;
+    const reply = try connection.callBlocking(.{ .destination = "org.freedesktop.systemd1", .path = "/org/freedesktop/systemd1", .interface = "org.freedesktop.systemd1.Manager", .member = "UnsetAndSetEnvironment" }, .{ @as([]const []const u8, unset.items), @as([]const []const u8, assignments.items) }, 10000);
     reply.deinit();
     try notifyReady(connection.io, socket_path);
 }

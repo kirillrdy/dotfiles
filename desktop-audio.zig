@@ -287,7 +287,7 @@ const pw_registry = struct {
             const message = connection.begin();
             message.int(spa.PW_VERSION_REGISTRY);
             message.uint(self.proxy);
-            _ = connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_GET_REGISTRY) catch return error.AudioRegistryUnavailable;
+            _ = try connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_GET_REGISTRY);
             self.initial = self.sync() orelse return error.AudioSyncFailed;
             self.source = loop.watch(connection.fd, self, dispatch);
             return self;

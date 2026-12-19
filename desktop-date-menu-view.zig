@@ -206,7 +206,7 @@ pub const View = struct {
                 try self.dateLabel(10 + i, day, "%d", 12, 36, scale);
                 if (i < 7) {
                     var buffer: [64]u8 = undefined;
-                    const name = day.format(&buffer, "%a") catch return error.DateUnavailable;
+                    const name = try day.format(&buffer, "%a");
                     const len = @min(std.unicode.utf8ByteSequenceLength(name[0]) catch 1, name.len);
                     try self.label(3 + i, buffer[0..len], 12, true, 36, scale);
                 }
@@ -220,7 +220,7 @@ pub const View = struct {
     }
     fn dateLabel(self: *View, index: usize, day: DateTime, format: []const u8, size: f64, width: u32, scale: u32) !void {
         var buffer: [128]u8 = undefined;
-        const value = day.format(&buffer, format) catch return error.DateUnavailable;
+        const value = try day.format(&buffer, format);
         try self.label(index, value, size, true, width, scale);
     }
     fn label(self: *View, index: usize, value: []const u8, size: f64, bold: bool, width: u32, scale: u32) !void {

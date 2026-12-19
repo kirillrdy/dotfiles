@@ -434,7 +434,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Envir
     var greeter_view = try view.View.init(allocator, resources, view_entries);
     defer greeter_view.deinit();
 
-    const client = native.Client.acquire(allocator, io, environ, loop) catch return error.NoWaylandDisplay;
+    const client = try native.Client.acquire(allocator, io, environ, loop);
     defer client.release();
     if (client.shell == null) return error.MissingWaylandGlobals;
 

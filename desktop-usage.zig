@@ -91,9 +91,9 @@ pub fn parseJson(allocator: std.mem.Allocator, s: []const u8) !std.json.Value {
     return (try std.json.parseFromSlice(std.json.Value, allocator, s, .{ .allocate = .alloc_always })).value;
 }
 fn localTime(allocator: std.mem.Allocator, zone: *const Zone, unix_time: i64, comptime format: [:0]const u8) ![]const u8 {
-    const value = @import("desktop-datetime.zig").DateTime.fromUnix(zone, unix_time) catch return error.InvalidTime;
+    const value = try @import("desktop-datetime.zig").DateTime.fromUnix(zone, unix_time);
     var buffer: [128]u8 = undefined;
-    return allocator.dupe(u8, value.format(&buffer, format) catch return error.InvalidTime);
+    return allocator.dupe(u8, try value.format(&buffer, format));
 }
 
 pub fn resetText(allocator: std.mem.Allocator, reset_at: ?i64, now: i64) ![]const u8 {
@@ -358,7 +358,7 @@ pub const antigravity = struct {
     }
 
     fn secret(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) ![]const u8 {
-        const bus = dbus.Connection.open(allocator, io, environ, .session) catch return error.NoSessionBus;
+        const bus = try dbus.Connection.open(allocator, io, environ, .session);
         defer bus.close();
         const item = blk: {
             const attributes = dbus.Dict([]const u8, []const u8){ .entries = &.{ .{ .key = "service", .value = "gemini" }, .{ .key = "username", .value = "antigravity" } } };

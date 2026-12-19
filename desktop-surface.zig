@@ -105,16 +105,16 @@ pub const Client = struct {
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, enabled: bool) !*Client {
         const self = try allocator.create(Client);
         errdefer allocator.destroy(self);
-        const connection = wire.Connection.connect(allocator, io, environ) catch return error.WaylandConnection;
+        const connection = try wire.Connection.connect(allocator, io, environ);
         const display: wl.wl_display = .{ .proxy = connection.display() };
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .connection = connection, .registry = display.get_registry(), .input_enabled = enabled };
         errdefer self.clear();
         self.registry.listen(Client, self, registryEvent);
-        connection.roundtrip() catch return error.WaylandDispatch;
+        try connection.roundtrip();
         if (self.compositor == null or self.shm == null) return error.MissingWaylandGlobals;
         if (self.compositor.?.version() < 3) return error.UnsupportedCompositor;
         for (self.outputs.items) |output| output.bindLogical();
-        connection.roundtrip() catch return error.WaylandDispatch;
+        try connection.roundtrip();
         return self;
     }
     pub fn acquire(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Client {
@@ -665,8 +665,8 @@ pub const Surface = struct {
         defer self.rendering = false;
         const scale = if (self.render_scale) |choose| choose(self.data, self) else self.output.scale;
         if (scale < 1 or scale > 8) return error.InvalidBufferScale;
-        const width = std.math.mul(u32, self.width, scale) catch return error.SurfaceTooLarge;
-        const height = std.math.mul(u32, self.height, scale) catch return error.SurfaceTooLarge;
+        const width = try std.math.mul(u32, self.width, scale);
+        const height = try std.math.mul(u32, self.height, scale);
         _ = try bufferSize(width, height);
         var available: ?*Buffer = null;
         for (&self.buffers) |*slot| {

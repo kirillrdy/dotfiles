@@ -82,7 +82,7 @@ pub const Service = struct {
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .introspection = introspection };
         errdefer self.cleanup();
         try self.start();
-        const source = dbus.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
+        const source = try dbus.acquire(allocator, io, environ, loop, .session);
         self.source = source;
         const connection = source.connection;
         self.connection = connection;

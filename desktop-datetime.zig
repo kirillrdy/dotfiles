@@ -51,7 +51,7 @@ pub const DateTime = struct {
     }
 
     pub fn fromUnix(zone: *const Zone, seconds: i64) !DateTime {
-        const wall = std.math.add(i64, seconds, zone.offsetAt(seconds)) catch return error.DateUnavailable;
+        const wall = try std.math.add(i64, seconds, zone.offsetAt(seconds));
         return .{ .days = @divFloor(wall, seconds_per_day), .second = @intCast(@mod(wall, seconds_per_day)) };
     }
 
@@ -63,7 +63,7 @@ pub const DateTime = struct {
 
     pub fn addDays(self: DateTime, days: i32) !DateTime {
         var value = self;
-        value.days = std.math.add(i64, self.days, days) catch return error.DateUnavailable;
+        value.days = try std.math.add(i64, self.days, days);
         return value;
     }
 
@@ -112,7 +112,7 @@ pub const DateTime = struct {
     pub fn format(self: DateTime, buffer: []u8, pattern: []const u8) ![]u8 {
         if (buffer.len == 0) return error.DateFormatFailed;
         var writer: std.Io.Writer = .fixed(buffer[0 .. buffer.len - 1]);
-        self.write(&writer, pattern) catch return error.DateFormatFailed;
+        try self.write(&writer, pattern);
         const len = writer.end;
         buffer[len] = 0;
         return buffer[0..len];
@@ -442,8 +442,8 @@ test "formatting matches strftime in the C locale" {
     value.microsecond = 42;
     try std.testing.expectEqualStrings("Friday February 9 2024 07:05", try value.format(&buffer, "%A %B %-d %Y %H:%M"));
     try std.testing.expectEqualStrings("Fri Feb  9, 09 | 2024-02-09_07-05-03_000042 040 07AM 24 %", try value.format(&buffer, "%a %b %e, %d | %Y-%m-%d_%H-%M-%S_%f %j %IAM %y %%"));
-    try std.testing.expectError(error.DateFormatFailed, value.format(buffer[0..4], "%A"));
-    try std.testing.expectError(error.DateFormatFailed, value.format(&buffer, "%Q"));
+    try std.testing.expectError(error.WriteFailed, value.format(buffer[0..4], "%A"));
+    try std.testing.expectError(error.InvalidFormat, value.format(&buffer, "%Q"));
 }
 
 test "POSIX rules place daylight saving in both hemispheres" {

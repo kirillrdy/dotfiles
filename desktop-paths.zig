@@ -147,7 +147,7 @@ pub fn findProgram(allocator: std.mem.Allocator, io: std.Io, environ: *const std
 
 pub fn makeDirectories(io: std.Io, path: []const u8, mode: u32) !void {
     if (path.len == 0) return error.InvalidPath;
-    _ = std.Io.Dir.cwd().createDirPathStatus(io, path, .fromMode(@intCast(mode))) catch return error.CreateDirectoryFailed;
+    _ = try std.Io.Dir.cwd().createDirPathStatus(io, path, .fromMode(@intCast(mode)));
     if (!isDirectory(io, path)) return error.CreateDirectoryFailed;
 }
 
@@ -201,7 +201,7 @@ pub fn pathFromUri(allocator: std.mem.Allocator, uri: []const u8) ?[]u8 {
 }
 
 fn decodeFileUri(allocator: std.mem.Allocator, uri: []const u8) ![]u8 {
-    const parsed = std.Uri.parse(uri) catch return error.InvalidUri;
+    const parsed = try std.Uri.parse(uri);
     if (!std.ascii.eqlIgnoreCase(parsed.scheme, "file") or parsed.user != null or parsed.port != null) return error.InvalidUri;
     if (parsed.host) |host| for (host.percent_encoded) |byte| if (!(std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '.')) return error.InvalidUri;
     const path = try std.fmt.allocPrint(allocator, "{f}", .{std.fmt.alt(parsed.path, .formatRaw)});
@@ -306,7 +306,7 @@ pub fn setupDataDirs(environ: *std.process.Environ.Map, allocator: std.mem.Alloc
         const inherited = environ.get("XDG_DATA_DIRS");
         const dirs = try dataDirs(allocator, prefix, inherited orelse "");
         defer allocator.free(dirs);
-        environ.put("XDG_DATA_DIRS", dirs) catch return error.EnvironmentSetupFailed;
+        try environ.put("XDG_DATA_DIRS", dirs);
     }
 }
 

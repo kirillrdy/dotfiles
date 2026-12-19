@@ -711,11 +711,11 @@ fn quit(self: *Server) bool {
 }
 pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) !void {
     const base = resources.dirs().data;
-    @import("desktop-paths.zig").makeDirectories(io, base, 0o700) catch return error.CreateDirectory;
+    try @import("desktop-paths.zig").makeDirectories(io, base, 0o700);
     const directory = try std.fmt.allocPrint(allocator, "{s}/desktop-secrets", .{base});
     defer allocator.free(directory);
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
-    const source = dbus.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
+    const source = try dbus.acquire(allocator, io, environ, loop, .session);
     defer dbus.release(source);
     const bus = source.connection;
     var introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-secrets.xml"));
@@ -729,7 +729,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     _ = try server.register(.service, 0, root, "");
     _ = try server.register(.login, 0, root, "");
     try server.reconcile();
-    if ((bus.requestName(name, 4) catch return error.NameUnavailable) != 1) return error.NameUnavailable;
+    if ((try bus.requestName(name, 4)) != 1) return error.NameUnavailable;
     const owners = try bus.subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", mainloop.erase(ownerChanged), &server);
     defer bus.unsubscribe(owners);
     const system: ?*dbus.Source = dbus.acquire(allocator, io, environ, loop, .system) catch null;
@@ -748,9 +748,9 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     while (!server.stopping and !bus.closed) _ = loop.iteration(true);
 }
 pub fn loginUnlock(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, password: []const u8) !void {
-    const bus = dbus.Connection.open(allocator, io, environ, .session) catch return error.NoSessionBus;
+    const bus = try dbus.Connection.open(allocator, io, environ, .session);
     defer bus.close();
-    const reply = bus.callBlocking(.{ .destination = name, .path = root, .interface = "org.dotfiles.Desktop.Secrets", .member = "LoginUnlock" }, .{dbus.Bytes{ .value = password }}, 30000) catch return error.UnlockFailed;
+    const reply = try bus.callBlocking(.{ .destination = name, .path = root, .interface = "org.dotfiles.Desktop.Secrets", .member = "LoginUnlock" }, .{dbus.Bytes{ .value = password }}, 30000);
     reply.deinit();
 }
 test {
@@ -879,11 +879,11 @@ const Vault = struct {
         errdefer new_saved.deinit();
         const new_values = try std.json.parseFromSlice([]const Value, allocator, plain, .{ .allocate = .alloc_always });
         errdefer freeValues(new_values);
-        var file = self.dir.createFileAtomic(self.io, file_name, .{ .permissions = .fromMode(0o600), .replace = true }) catch return error.WriteVault;
+        var file = try self.dir.createFileAtomic(self.io, file_name, .{ .permissions = .fromMode(0o600), .replace = true });
         defer file.deinit(self.io);
-        file.file.writeStreamingAll(self.io, bytes) catch return error.WriteVault;
-        file.file.sync(self.io) catch return error.WriteVault;
-        file.replace(self.io) catch return error.WriteVault;
+        try file.file.writeStreamingAll(self.io, bytes);
+        try file.file.sync(self.io);
+        try file.replace(self.io);
 
         if (self.saved) |old| old.deinit();
         if (self.values) |old| freeValues(old);

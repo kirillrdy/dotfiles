@@ -4700,7 +4700,7 @@ const Compositor = struct {
         errdefer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
         const bytes = std.mem.sliceAsBytes(formats);
         const file = std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
-        file.writeStreamingAll(self.io, bytes) catch return error.NoMemory;
+        try file.writeStreamingAll(self.io, bytes);
         _ = linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE);
         const dev: u64 = (minor & 0xff) | ((@as(u64, major) & 0xfff) << 8) | ((@as(u64, minor) & ~@as(u64, 0xff)) << 12) | ((@as(u64, major) & ~@as(u64, 0xfff)) << 32);
         self.dmabuf_device = @bitCast(dev);
@@ -5767,7 +5767,7 @@ pub const Handle = struct {
             self.task.await(io);
             allocator.free(self.snapshot);
         }
-        environ.put("WAYLAND_DISPLAY", std.mem.sliceTo(&self.socket, 0)) catch return error.CompositorEnvironment;
+        try environ.put("WAYLAND_DISPLAY", std.mem.sliceTo(&self.socket, 0));
         self.env_ready.set(io);
         try loop.setShared(Desk.key, self.desk);
         return self;

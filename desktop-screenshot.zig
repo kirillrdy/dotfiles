@@ -27,9 +27,9 @@ pub const Rect = struct {
 };
 
 fn writeFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
-    var file = std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true }) catch return error.WriteFailed;
+    var file = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true });
     defer file.close(io);
-    file.writeStreamingAll(io, bytes) catch return error.WriteFailed;
+    try file.writeStreamingAll(io, bytes);
 }
 
 pub const FrameCapture = struct {

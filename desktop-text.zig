@@ -259,9 +259,9 @@ fn parseMarkup(allocator: std.mem.Allocator, value: []const u8) !Markup {
             const end = std.mem.indexOfScalarPos(u8, value, i, ';') orelse return error.InvalidMarkup;
             const name = value[i + 1 .. end];
             if (std.mem.eql(u8, name, "amp")) try text.append(allocator, '&') else if (std.mem.eql(u8, name, "lt")) try text.append(allocator, '<') else if (std.mem.eql(u8, name, "gt")) try text.append(allocator, '>') else if (std.mem.eql(u8, name, "quot")) try text.append(allocator, '"') else if (std.mem.eql(u8, name, "apos")) try text.append(allocator, '\'') else if (name.len > 1 and name[0] == '#') {
-                const code = (if (name[1] == 'x') std.fmt.parseInt(u21, name[2..], 16) else std.fmt.parseInt(u21, name[1..], 10)) catch return error.InvalidMarkup;
+                const code = try (if (name[1] == 'x') std.fmt.parseInt(u21, name[2..], 16) else std.fmt.parseInt(u21, name[1..], 10));
                 var buffer: [4]u8 = undefined;
-                const n = std.unicode.utf8Encode(code, &buffer) catch return error.InvalidMarkup;
+                const n = try std.unicode.utf8Encode(code, &buffer);
                 try text.appendSlice(allocator, buffer[0..n]);
             } else return error.InvalidMarkup;
             i = end + 1;

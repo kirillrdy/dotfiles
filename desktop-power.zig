@@ -25,10 +25,10 @@ fn read(io: std.Io, file_path: []const u8, buffer: []u8) ![]const u8 {
     };
 }
 fn write(io: std.Io, file_path: []const u8, value: []const u8) !void {
-    var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false }) catch return error.WriteFailed;
+    var file = try std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false });
     defer file.close(io);
     file.setLength(io, 0) catch {};
-    file.writeStreamingAll(io, value) catch return error.WriteFailed;
+    try file.writeStreamingAll(io, value);
 }
 fn has(choices: []const u8, value: []const u8) bool {
     var words = std.mem.tokenizeAny(u8, choices, " \t\r\n");
@@ -161,12 +161,12 @@ fn save(io: std.Io, profile: Profile) !void {
     var temporary: Path = undefined;
     const destination = try path(&name, "{s}/profile", .{state_dir});
     const staging = try path(&temporary, "{s}/profile.tmp", .{state_dir});
-    var file = std.Io.Dir.cwd().createFile(io, staging, .{ .truncate = true, .permissions = .fromMode(0o644) }) catch return error.SaveFailed;
+    var file = try std.Io.Dir.cwd().createFile(io, staging, .{ .truncate = true, .permissions = .fromMode(0o644) });
     defer file.close(io);
     errdefer std.Io.Dir.cwd().deleteFile(io, staging) catch {};
-    file.writeStreamingAll(io, @tagName(profile)) catch return error.SaveFailed;
-    file.sync(io) catch return error.SaveFailed;
-    std.Io.Dir.rename(std.Io.Dir.cwd(), staging, std.Io.Dir.cwd(), destination, io) catch return error.SaveFailed;
+    try file.writeStreamingAll(io, @tagName(profile));
+    try file.sync(io);
+    try std.Io.Dir.rename(std.Io.Dir.cwd(), staging, std.Io.Dir.cwd(), destination, io);
 }
 
 pub fn restore(allocator: std.mem.Allocator, io: std.Io) !void {
@@ -181,9 +181,9 @@ pub fn restore(allocator: std.mem.Allocator, io: std.Io) !void {
 
 fn lock(io: std.Io) !std.Io.File {
     var name: Path = undefined;
-    const file = std.Io.Dir.cwd().createFile(io, try path(&name, "{s}/lock", .{state_dir}), .{ .truncate = false, .permissions = .fromMode(0o664) }) catch return error.LockFailed;
+    const file = try std.Io.Dir.cwd().createFile(io, try path(&name, "{s}/lock", .{state_dir}), .{ .truncate = false, .permissions = .fromMode(0o664) });
     errdefer file.close(io);
-    file.lock(io, .exclusive) catch return error.LockFailed;
+    try file.lock(io, .exclusive);
     return file;
 }
 

@@ -30,8 +30,8 @@ fn attribute(io: std.Io, name: []const u8, field: []const u8, buffer: []u8) ![]c
 fn readDevice(io: std.Io, name: []const u8) !Device {
     if (!validName(name)) return error.InvalidDeviceName;
     var buffer: [64]u8 = undefined;
-    const maximum = std.fmt.parseInt(u32, try attribute(io, name, "max_brightness", &buffer), 10) catch return error.InvalidBacklight;
-    const current = std.fmt.parseInt(u32, try attribute(io, name, "brightness", &buffer), 10) catch return error.InvalidBacklight;
+    const maximum = try std.fmt.parseInt(u32, try attribute(io, name, "max_brightness", &buffer), 10);
+    const current = try std.fmt.parseInt(u32, try attribute(io, name, "brightness", &buffer), 10);
     if (maximum == 0 or current > maximum) return error.InvalidBacklight;
     const kind = attribute(io, name, "type", &buffer) catch "";
     var device = Device{ .current = current, .maximum = maximum, .priority = if (std.mem.eql(u8, kind, "firmware")) 3 else if (std.mem.eql(u8, kind, "platform")) 2 else if (std.mem.eql(u8, kind, "raw")) 1 else 0 };
@@ -57,12 +57,12 @@ fn writeLevel(io: std.Io, device: Device, level: u32) !Device {
     const name = std.mem.sliceTo(&device.name, 0);
     var path: [4096]u8 = undefined;
     const file_path = try std.fmt.bufPrint(&path, "{s}/{s}/brightness", .{ root, name });
-    var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false }) catch return error.SetBrightnessFailed;
+    var file = try std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false });
     defer file.close(io);
     file.setLength(io, 0) catch {};
     var text: [32]u8 = undefined;
     const value = try std.fmt.bufPrint(&text, "{d}\n", .{level});
-    file.writeStreamingAll(io, value) catch return error.SetBrightnessFailed;
+    try file.writeStreamingAll(io, value);
     return readDevice(io, name);
 }
 
