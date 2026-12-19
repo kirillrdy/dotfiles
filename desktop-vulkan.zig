@@ -84,16 +84,6 @@ fn pollFence(fd: i32) void {
     _ = linux.poll(&poll, 1, 50);
 }
 
-fn sameFile(a: i32, b: i32) bool {
-    if (a == b) return true;
-    var first: linux.Statx = undefined;
-    var second: linux.Statx = undefined;
-    const mask: linux.STATX = .{ .INO = true };
-    if (linux.errno(linux.statx(a, "", linux.AT.EMPTY_PATH, mask, &first)) != .SUCCESS) return false;
-    if (linux.errno(linux.statx(b, "", linux.AT.EMPTY_PATH, mask, &second)) != .SUCCESS) return false;
-    return first.ino == second.ino and first.dev_major == second.dev_major and first.dev_minor == second.dev_minor;
-}
-
 pub const Rect = struct { x: f64, y: f64, width: f64, height: f64 };
 pub const Clip = struct { x: i32, y: i32, width: i32, height: i32 };
 
@@ -331,7 +321,15 @@ pub const Renderer = struct {
             vk.vkGetPhysicalDeviceProperties(physical, &properties);
             if (properties.apiVersion < vk.VK_API_VERSION_1_3) continue;
             const extensions = deviceExtensions(allocator, physical) orelse continue;
-            const queue_family = graphicsFamily(allocator, physical) orelse continue;
+            var family_count: u32 = 0;
+            vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, null);
+            const families = allocator.alloc(vk.VkQueueFamilyProperties, family_count) catch continue;
+            vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, families.ptr);
+            const graphics: ?u32 = for (families[0..family_count], 0..) |family, index| {
+                if (family.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT != 0) break @as(u32, @intCast(index));
+            } else null;
+            allocator.free(families);
+            const queue_family = graphics orelse continue;
             const candidate: Chosen = .{ .physical = physical, .queue_family = queue_family, .extensions = extensions };
             if (properties.deviceType == vk.VK_PHYSICAL_DEVICE_TYPE_CPU) {
                 if (cpu == null) cpu = candidate;
@@ -342,18 +340,17 @@ pub const Renderer = struct {
                 continue;
             }
             if (!extensions.dmabuf or !extensions.drm) continue;
-            if (node) |wanted| if (drmNode(physical, wanted)) return .{ .physical = physical, .queue_family = queue_family, .extensions = extensions, .card_device = true };
+            if (node) |wanted| {
+                var drm: vk.VkPhysicalDeviceDrmPropertiesEXT = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT };
+                var drm_properties: vk.VkPhysicalDeviceProperties2 = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drm };
+                vk.vkGetPhysicalDeviceProperties2(physical, &drm_properties);
+                const primary = drm.hasPrimary != 0 and drm.primaryMajor == wanted[0] and drm.primaryMinor == wanted[1];
+                const render = drm.hasRender != 0 and drm.renderMajor == wanted[0] and drm.renderMinor == wanted[1];
+                if (primary or render) return .{ .physical = physical, .queue_family = queue_family, .extensions = extensions, .card_device = true };
+            }
         }
         if (card_fd != null) if (cpu) |software| if (!software.extensions.dmabuf) return null;
         return gpu orelse cpu;
-    }
-
-    fn drmNode(physical: vk.VkPhysicalDevice, wanted: [2]i64) bool {
-        var drm: vk.VkPhysicalDeviceDrmPropertiesEXT = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT };
-        var properties: vk.VkPhysicalDeviceProperties2 = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drm };
-        vk.vkGetPhysicalDeviceProperties2(physical, &properties);
-        if (drm.hasPrimary != 0 and drm.primaryMajor == wanted[0] and drm.primaryMinor == wanted[1]) return true;
-        return drm.hasRender != 0 and drm.renderMajor == wanted[0] and drm.renderMinor == wanted[1];
     }
 
     fn deviceExtensions(allocator: std.mem.Allocator, physical: vk.VkPhysicalDevice) ?Extensions {
@@ -376,16 +373,6 @@ pub const Renderer = struct {
             .foreign = has(items, "VK_EXT_queue_family_foreign"),
             .semaphore_fd = has(items, "VK_KHR_external_semaphore_fd"),
         };
-    }
-
-    fn graphicsFamily(allocator: std.mem.Allocator, physical: vk.VkPhysicalDevice) ?u32 {
-        var count: u32 = 0;
-        vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, null);
-        const families = allocator.alloc(vk.VkQueueFamilyProperties, count) catch return null;
-        defer allocator.free(families);
-        vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.ptr);
-        for (families[0..count], 0..) |family, index| if (family.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT != 0) return @intCast(index);
-        return null;
     }
 
     fn createDevice(self: *Renderer, extensions: Extensions) Error!void {
@@ -431,15 +418,14 @@ pub const Renderer = struct {
             self.functions.import_semaphore_fd = load(vk.PFN_vkImportSemaphoreFdKHR, self.device, "vkImportSemaphoreFdKHR");
         }
         self.dmabufs = extensions.dmabuf and self.functions.memory_fd_properties != null and self.functions.memory_fd != null and self.functions.modifier_properties != null;
-        self.sync_files = self.functions.semaphore_fd != null and self.functions.import_semaphore_fd != null and self.syncFileSemaphores();
-    }
-
-    fn syncFileSemaphores(self: *Renderer) bool {
-        const info: vk.VkPhysicalDeviceExternalSemaphoreInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, .handleType = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
-        var properties: vk.VkExternalSemaphoreProperties = .{ .sType = vk.VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES };
-        vk.vkGetPhysicalDeviceExternalSemaphoreProperties(self.physical, &info, &properties);
-        const wanted = vk.VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | vk.VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
-        return properties.externalSemaphoreFeatures & wanted == wanted;
+        self.sync_files = false;
+        if (self.functions.semaphore_fd != null and self.functions.import_semaphore_fd != null) {
+            const semaphore_info: vk.VkPhysicalDeviceExternalSemaphoreInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, .handleType = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
+            var properties: vk.VkExternalSemaphoreProperties = .{ .sType = vk.VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES };
+            vk.vkGetPhysicalDeviceExternalSemaphoreProperties(self.physical, &semaphore_info, &properties);
+            const wanted = vk.VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | vk.VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
+            self.sync_files = properties.externalSemaphoreFeatures & wanted == wanted;
+        }
     }
 
     fn shaderModule(self: *Renderer, code: []align(4) const u8) Error!vk.VkShaderModule {
@@ -1021,7 +1007,17 @@ pub const Renderer = struct {
         if (!self.dmabufs or planes.len == 0 or planes.len > 4) return null;
         const modifier = planes[0].modifier;
         if (modifier == modifier_invalid) return null;
-        for (planes[1..]) |plane| if (plane.modifier != modifier or !sameFile(plane.fd, planes[0].fd)) return null;
+        // Every plane must use the same modifier and the same file.
+        for (planes[1..]) |plane| {
+            if (plane.modifier != modifier) return null;
+            if (plane.fd == planes[0].fd) continue;
+            var first: linux.Statx = undefined;
+            var second: linux.Statx = undefined;
+            const mask: linux.STATX = .{ .INO = true };
+            if (linux.errno(linux.statx(plane.fd, "", linux.AT.EMPTY_PATH, mask, &first)) != .SUCCESS) return null;
+            if (linux.errno(linux.statx(planes[0].fd, "", linux.AT.EMPTY_PATH, mask, &second)) != .SUCCESS) return null;
+            if (first.ino != second.ino or first.dev_major != second.dev_major or first.dev_minor != second.dev_minor) return null;
+        }
         const image = self.allocator.create(Image) catch return null;
         image.* = .{ .width = width, .height = height, .format = format };
         var layouts: [4]vk.VkSubresourceLayout = undefined;

@@ -382,21 +382,6 @@ pub const MainLoop = struct {
         return self.add(.{ .id = 0, .kind = .{ .signal = signum }, .callback = plain(@TypeOf(context), callback), .data = toData(context) });
     }
 
-    fn releaseSignalLocked(self: *MainLoop, signum: u6) SignalCleanup {
-        var cleanup: SignalCleanup = .{};
-        self.signal_refs[signum] -= 1;
-        self.signal_total -= 1;
-        if (self.signal_refs[signum] == 0) cleanup.restore = signum;
-        if (self.signal_total == 0) {
-            if (self.signal_pipe[1] >= 0) _ = signal_write_fd.cmpxchgStrong(self.signal_pipe[1], -1, .acq_rel, .acquire);
-            cleanup.future = self.signal_future;
-            cleanup.pipe = self.signal_pipe;
-            self.signal_future = null;
-            self.signal_pipe = .{ -1, -1 };
-        }
-        return cleanup;
-    }
-
     pub fn remove(self: *MainLoop, id: u32) bool {
         self.mutex.lockUncancelable(self.io);
         const source = self.findLocked(id) orelse {
@@ -420,7 +405,19 @@ pub const MainLoop = struct {
         var detached: Detached = .{};
         if (!source.removed) {
             source.removed = true;
-            if (source.kind == .signal) detached.signal = self.releaseSignalLocked(source.kind.signal);
+            if (source.kind == .signal) {
+                const signum = source.kind.signal;
+                self.signal_refs[signum] -= 1;
+                self.signal_total -= 1;
+                if (self.signal_refs[signum] == 0) detached.signal.restore = signum;
+                if (self.signal_total == 0) {
+                    if (self.signal_pipe[1] >= 0) _ = signal_write_fd.cmpxchgStrong(self.signal_pipe[1], -1, .acq_rel, .acquire);
+                    detached.signal.future = self.signal_future;
+                    detached.signal.pipe = self.signal_pipe;
+                    self.signal_future = null;
+                    self.signal_pipe = .{ -1, -1 };
+                }
+            }
         }
         if (source.in_call) return detached;
         for (self.sources.items, 0..) |candidate, i| if (candidate == source) {
@@ -432,18 +429,15 @@ pub const MainLoop = struct {
         return detached;
     }
 
-    fn drainSignalsLocked(self: *MainLoop) void {
-        if (std.mem.indexOfScalar(bool, &self.signal_pending, true) == null) return;
-        for (self.sources.items) |source| {
-            if (!source.removed and source.kind == .signal and self.signal_pending[source.kind.signal]) {
-                self.ready_queue.append(self.allocator, .{ .id = source.id }) catch {};
-            }
-        }
-        @memset(&self.signal_pending, false);
-    }
-
     fn popNextReadyLocked(self: *MainLoop, now: std.Io.Timestamp, seq: u64, allow_idle: bool) ?Claimed {
-        self.drainSignalsLocked();
+        if (std.mem.indexOfScalar(bool, &self.signal_pending, true) != null) {
+            for (self.sources.items) |source| {
+                if (!source.removed and source.kind == .signal and self.signal_pending[source.kind.signal]) {
+                    self.ready_queue.append(self.allocator, .{ .id = source.id }) catch {};
+                }
+            }
+            @memset(&self.signal_pending, false);
+        }
         var i: usize = 0;
         while (i < self.ready_queue.items.len) {
             const item = self.ready_queue.items[i];

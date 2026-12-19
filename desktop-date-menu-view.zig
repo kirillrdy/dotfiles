@@ -347,8 +347,8 @@ pub const View = struct {
         if (self.focus == .day and (symbol == 0xff50 or symbol == 0xff55 or symbol == 0xff56)) self.focus = .{ .day = self.selectedIndex() };
         return .none;
     }
-    fn chromeKey(self: *const View, target: raster.Buffer) ChromeKey {
-        return .{
+    pub fn paint(self: *View, target: raster.Buffer) !void {
+        const wanted: ChromeKey = .{
             .generation = self.generation,
             .width = target.width,
             .height = target.height,
@@ -358,9 +358,6 @@ pub const View = struct {
             .hover = chromeTarget(self.hover),
             .pressed = chromeTarget(self.pressed),
         };
-    }
-    pub fn paint(self: *View, target: raster.Buffer) !void {
-        const wanted = self.chromeKey(target);
         if (self.chrome_key == null or !std.meta.eql(self.chrome_key.?, wanted)) {
             self.chrome_key = null;
             try self.chrome.resize(self.allocator, target.pixels.len);

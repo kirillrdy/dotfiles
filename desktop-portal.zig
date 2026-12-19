@@ -348,18 +348,6 @@ pub const Request = struct {
     fn respond(self: *Request, code: u32, results: Dict) void {
         if (!self.closed and !self.server.quitting) self.server.connection.emitTo(self.owner, self.handle, public ++ "Request", "Response", .{ code, results }) catch {};
     }
-    fn nativeFinished(self: *Request) void {
-        defer self.destroy();
-        const session_info = self.server.session(self.session_handle.?, self.owner) orelse return;
-        const handle = [_]Dict.Entry{.{ .key = "session_handle", .value = .{ .string = session_info.handle } }};
-        if (std.mem.eql(u8, self.method, "CreateSession")) {
-            session_info.state = .created;
-            self.respond(0, .{ .entries = &handle });
-        } else {
-            session_info.state = .selected;
-            self.respond(0, portal_options.empty);
-        }
-    }
     fn picked(self: *Request, chosen: ?Capture.Picked, _: bool) void {
         const session_info = self.server.session(self.session_handle.?, self.owner) orelse return;
         if (chosen) |output| {
@@ -452,7 +440,16 @@ fn screencast(server: *Server, client_info: *Client, method: []const u8, args: [
     session_info.pending = request;
     if (!std.mem.eql(u8, method, "Start")) {
         replyHandle(server, message, request.handle);
-        return request.nativeFinished();
+        defer request.destroy();
+        const handle = [_]Dict.Entry{.{ .key = "session_handle", .value = .{ .string = session_info.handle } }};
+        if (std.mem.eql(u8, method, "CreateSession")) {
+            session_info.state = .created;
+            request.respond(0, .{ .entries = &handle });
+        } else {
+            session_info.state = .selected;
+            request.respond(0, portal_options.empty);
+        }
+        return;
     }
     request.picker = try Capture.Picker.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try message.arena.dupe(u8, args[1].string), "Share your screen", false, mainloop.erase(Request.picked), request);
     session_info.state = .starting;
@@ -464,28 +461,6 @@ fn screenshot(server: *Server, client_info: *Client, method: []const u8, args: [
     errdefer request.destroy();
     request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try message.arena.dupe(u8, args[0].string), method, options, request);
     replyHandle(server, message, request.handle);
-}
-fn chooseFile(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
-    const options = try dictionary(message.arena, args[2]);
-    const request = try Request.create(server, client_info, "FileChooser", method, options, .dialog);
-    errdefer request.destroy();
-    request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, try message.arena.dupe(u8, args[0].string), try message.arena.dupe(u8, args[1].string), options, request);
-    replyHandle(server, message, request.handle);
-}
-fn openRemote(environ: *const std.process.Environ.Map, server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
-    const session_info = server.session(args[0].object_path, client_info.sender) orelse return error.InvalidSession;
-    if (session_info.state != .started) return error.InvalidSessionState;
-    const runtime = environ.get("XDG_RUNTIME_DIR") orelse return error.NoRuntimeDirectory;
-    const remote: []const u8 = environ.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
-    var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
-    const socket_path = if (std.mem.startsWith(u8, remote, "/"))
-        try std.fmt.bufPrint(&path_buf, "{s}", .{remote})
-    else
-        try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, remote });
-    const address = try std.Io.net.UnixAddress.init(socket_path);
-    var stream = try address.connect(server.io);
-    defer stream.close(server.io);
-    server.connection.reply(message, .{dbus.Fd{ .value = stream.socket.handle }}) catch {};
 }
 fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     if (std.mem.eql(u8, method, "SchemeSupported")) {
@@ -585,11 +560,33 @@ fn dispatch(environ: *const std.process.Environ.Map, server: *Server, sender: []
     }
     if (!std.mem.startsWith(u8, interface, public)) return error.NotSupported;
     const short = interface[public.len..];
-    if (std.mem.eql(u8, short, "FileChooser")) return chooseFile(server, client_info, method, args, message);
+    if (std.mem.eql(u8, short, "FileChooser")) {
+        const options = try dictionary(message.arena, args[2]);
+        const request = try Request.create(server, client_info, "FileChooser", method, options, .dialog);
+        errdefer request.destroy();
+        request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, try message.arena.dupe(u8, args[0].string), try message.arena.dupe(u8, args[1].string), options, request);
+        replyHandle(server, message, request.handle);
+        return;
+    }
     if (std.mem.eql(u8, short, "Settings")) return portal_settings.call(server.allocator, server.connection, method, message);
     if (std.mem.eql(u8, short, "Inhibit")) return inhibit(server, client_info, args, message);
     if (std.mem.eql(u8, short, "OpenURI")) return openUri(server, client_info, method, args, message);
-    if (std.mem.eql(u8, short, "ScreenCast") and std.mem.eql(u8, method, "OpenPipeWireRemote")) return openRemote(environ, server, client_info, args, message);
+    if (std.mem.eql(u8, short, "ScreenCast") and std.mem.eql(u8, method, "OpenPipeWireRemote")) {
+        const session_info = server.session(args[0].object_path, client_info.sender) orelse return error.InvalidSession;
+        if (session_info.state != .started) return error.InvalidSessionState;
+        const runtime = environ.get("XDG_RUNTIME_DIR") orelse return error.NoRuntimeDirectory;
+        const remote: []const u8 = environ.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
+        var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
+        const socket_path = if (std.mem.startsWith(u8, remote, "/"))
+            try std.fmt.bufPrint(&path_buf, "{s}", .{remote})
+        else
+            try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, remote });
+        const address = try std.Io.net.UnixAddress.init(socket_path);
+        var stream = try address.connect(server.io);
+        defer stream.close(server.io);
+        server.connection.reply(message, .{dbus.Fd{ .value = stream.socket.handle }}) catch {};
+        return;
+    }
     if (std.mem.eql(u8, short, "Screenshot")) return screenshot(server, client_info, method, args, message);
     if (std.mem.eql(u8, short, "ScreenCast")) return screencast(server, client_info, method, args, message);
     return error.NotSupported;
@@ -663,23 +660,6 @@ const portal_settings = struct {
     const Values = dbus.Dict([]const u8, dbus.Value);
     const Namespaces = dbus.Dict([]const u8, Values);
 
-    /// Free the result with `freeAll`.
-    fn readAll(allocator: std.mem.Allocator, patterns: []const []const u8) !Namespaces {
-        var out: std.ArrayList(Namespaces.Entry) = .empty;
-        errdefer {
-            for (out.items) |entry| allocator.free(entry.value.entries);
-            out.deinit(allocator);
-        }
-        for (namespaces) |entry| {
-            if (!matches(entry.name, patterns)) continue;
-            const values = try allocator.alloc(Values.Entry, entry.settings.len);
-            errdefer allocator.free(values);
-            for (values, entry.settings) |*value, setting| value.* = .{ .key = setting.key, .value = setting.value };
-            try out.append(allocator, .{ .key = entry.name, .value = .{ .entries = values } });
-        }
-        return .{ .entries = try out.toOwnedSlice(allocator) };
-    }
-
     fn freeAll(allocator: std.mem.Allocator, all: Namespaces) void {
         for (all.entries) |entry| allocator.free(entry.value.entries);
         allocator.free(all.entries);
@@ -688,7 +668,19 @@ const portal_settings = struct {
     fn call(allocator: std.mem.Allocator, connection: *dbus.Connection, method: []const u8, message: *const dbus.Message) !void {
         if (std.mem.eql(u8, method, "ReadAll")) {
             const patterns = (try message.read(struct { []const []const u8 }))[0];
-            const all = try readAll(allocator, patterns);
+            var out: std.ArrayList(Namespaces.Entry) = .empty;
+            errdefer {
+                for (out.items) |entry| allocator.free(entry.value.entries);
+                out.deinit(allocator);
+            }
+            for (namespaces) |entry| {
+                if (!matches(entry.name, patterns)) continue;
+                const values = try allocator.alloc(Values.Entry, entry.settings.len);
+                errdefer allocator.free(values);
+                for (values, entry.settings) |*value, setting| value.* = .{ .key = setting.key, .value = setting.value };
+                try out.append(allocator, .{ .key = entry.name, .value = .{ .entries = values } });
+            }
+            const all: Namespaces = .{ .entries = try out.toOwnedSlice(allocator) };
             defer freeAll(allocator, all);
             return connection.reply(message, .{all});
         }

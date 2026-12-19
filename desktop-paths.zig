@@ -193,16 +193,14 @@ pub fn fileUri(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
 }
 
 pub fn pathFromUri(allocator: std.mem.Allocator, uri: []const u8) ?[]u8 {
-    return decodeFileUri(allocator, uri) catch null;
-}
-
-fn decodeFileUri(allocator: std.mem.Allocator, uri: []const u8) ![]u8 {
-    const parsed = try std.Uri.parse(uri);
-    if (!std.ascii.eqlIgnoreCase(parsed.scheme, "file") or parsed.user != null or parsed.port != null) return error.InvalidUri;
-    if (parsed.host) |host| for (host.percent_encoded) |byte| if (!(std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '.')) return error.InvalidUri;
-    const path = try std.fmt.allocPrint(allocator, "{f}", .{std.fmt.alt(parsed.path, .formatRaw)});
-    errdefer allocator.free(path);
-    if (path.len == 0 or path[0] != '/' or std.mem.indexOfScalar(u8, path, 0) != null or std.mem.count(u8, path, "/") != std.mem.count(u8, parsed.path.percent_encoded, "/")) return error.InvalidUri;
+    const parsed = std.Uri.parse(uri) catch return null;
+    if (!std.ascii.eqlIgnoreCase(parsed.scheme, "file") or parsed.user != null or parsed.port != null) return null;
+    if (parsed.host) |host| for (host.percent_encoded) |byte| if (!(std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '.')) return null;
+    const path = std.fmt.allocPrint(allocator, "{f}", .{std.fmt.alt(parsed.path, .formatRaw)}) catch return null;
+    if (path.len == 0 or path[0] != '/' or std.mem.indexOfScalar(u8, path, 0) != null or std.mem.count(u8, path, "/") != std.mem.count(u8, parsed.path.percent_encoded, "/")) {
+        allocator.free(path);
+        return null;
+    }
     return path;
 }
 

@@ -388,7 +388,18 @@ const PointerAccel = struct {
     }
 
     pub fn apply(self: *PointerAccel, dx: f64, dy: f64, now_us: i64) [2]f64 {
-        if (self.kind == .touchpad) return self.applyInstant(dx, dy, now_us);
+        if (self.kind == .touchpad) {
+            const dt_us: ?i64 = if (self.last_us) |last|
+                (if (now_us < last) null else @min(now_us - last, motion_timeout_us))
+            else
+                motion_timeout_us;
+            const speed = if (dt_us) |dt| std.math.hypot(dx, dy) / (@as(f64, @floatFromInt(dt + 1)) / 1000.0) else 0;
+            const speed_prev = self.last_velocity;
+            const gain = (self.evalProfile(speed_prev) + 4.0 * self.evalProfile((speed_prev + speed) * 0.5) + self.evalProfile(speed)) / 6.0;
+            self.last_us = now_us;
+            self.last_velocity = speed;
+            return .{ dx * gain, dy * gain };
+        }
         const prev_time = if (self.count > 0) self.samples[(self.head + history_len - 1) % history_len].time_us else 0;
         const timed_out = self.count == 0 or now_us <= prev_time or (now_us - prev_time) > motion_timeout_us;
         const v = self.velocityMs(dx, dy, now_us);
@@ -401,19 +412,6 @@ const PointerAccel = struct {
         if (self.count < history_len) self.count += 1;
         self.last_velocity = v;
 
-        return .{ dx * factor, dy * factor };
-    }
-
-    fn applyInstant(self: *PointerAccel, dx: f64, dy: f64, now_us: i64) [2]f64 {
-        const dt_us: ?i64 = if (self.last_us) |last|
-            (if (now_us < last) null else @min(now_us - last, motion_timeout_us))
-        else
-            motion_timeout_us;
-        const v = if (dt_us) |dt| std.math.hypot(dx, dy) / (@as(f64, @floatFromInt(dt + 1)) / 1000.0) else 0;
-        const v_prev = self.last_velocity;
-        const factor = (self.evalProfile(v_prev) + 4.0 * self.evalProfile((v_prev + v) * 0.5) + self.evalProfile(v)) / 6.0;
-        self.last_us = now_us;
-        self.last_velocity = v;
         return .{ dx * factor, dy * factor };
     }
 };
@@ -436,19 +434,6 @@ const KeyboardDwt = struct {
     active_until_us: i64 = 0,
     last_press_us: i64 = 0,
 
-    fn nonShiftModBit(code: u16) ?u8 {
-        return switch (code) {
-            KEY_LEFTCTRL => 1 << 0,
-            KEY_RIGHTCTRL => 1 << 1,
-            KEY_LEFTALT => 1 << 2,
-            KEY_RIGHTALT => 1 << 3,
-            KEY_LEFTMETA => 1 << 4,
-            KEY_RIGHTMETA => 1 << 5,
-            KEY_TAB => 1 << 6,
-            else => null,
-        };
-    }
-
     fn releaseKeys(self: *KeyboardDwt) void {
         self.mod_mask = 0;
         self.typing_keys = 0;
@@ -462,7 +447,17 @@ const KeyboardDwt = struct {
         if (value != 0 and value != 1) return false;
         const pressed = value == 1;
 
-        if (nonShiftModBit(code)) |bit| {
+        const mod_bit: ?u8 = switch (code) {
+            KEY_LEFTCTRL => 1 << 0,
+            KEY_RIGHTCTRL => 1 << 1,
+            KEY_LEFTALT => 1 << 2,
+            KEY_RIGHTALT => 1 << 3,
+            KEY_LEFTMETA => 1 << 4,
+            KEY_RIGHTMETA => 1 << 5,
+            KEY_TAB => 1 << 6,
+            else => null,
+        };
+        if (mod_bit) |bit| {
             if (pressed) self.mod_mask |= bit else self.mod_mask &= ~bit;
             return false;
         }
@@ -715,15 +710,6 @@ pub const Device = struct {
         }
     }
 
-    fn resetTouch(self: *Device, time: u32, sink: Sink) void {
-        for (&self.slots) |*slot| slot.* = .{ .x = slot.x, .y = slot.y, .tool_type = slot.tool_type, .pressure = slot.pressure };
-        self.syncSlots();
-        self.st_fingers = 0;
-        self.prev_active_fingers = 0;
-        self.touch_accel.reset();
-        self.endScroll(time, sink);
-    }
-
     fn endScroll(self: *Device, time: u32, sink: Sink) void {
         self.scroll_lock = .{};
         if (self.scrolling_v) {
@@ -803,21 +789,6 @@ pub const Device = struct {
         return (@as(u8, 1) << d1) | (@as(u8, 1) << d2);
     }
 
-    fn palmMovedOutOfEdge(self: *const Device, edges: PalmEdges, t: *const PalmTrack, x: i32, y: i32, now_us: i64) bool {
-        if (now_us >= t.time_us + palm_edge_timeout_us or edges.contains(x, y)) return false;
-        const directions: u8 = if (edges.inSideEdge(t.first_x))
-            dir_ne | dir_e | dir_se | dir_sw | dir_w | dir_nw
-        else if (edges.inTopEdge(t.first_y))
-            dir_s | dir_se | dir_sw
-        else
-            0;
-        if (directions == 0) return false;
-        const dx_mm = @as(f64, @floatFromInt(x - t.first_x)) / resolution(self.abs_x);
-        const dy_mm = @as(f64, @floatFromInt(y - t.first_y)) / resolution(self.abs_y);
-        const dirs = xyDirection(dx_mm, dy_mm);
-        return (dirs & directions) != 0 and (dirs & ~directions) == 0;
-    }
-
     const palm_pressure_threshold: i32 = 130;
 
     fn stopActions(self: *Device, time: u32, sink: Sink) void {
@@ -866,7 +837,23 @@ pub const Device = struct {
 
         const edges = self.palm_edges;
         if (t.state == .edge) {
-            if (other_finger or self.palmMovedOutOfEdge(edges, t, x, y, now_us)) t.state = .none;
+            if (other_finger) {
+                t.state = .none;
+            } else if (now_us < t.time_us + palm_edge_timeout_us and !edges.contains(x, y)) {
+                // The palm leaves the edge only by moving away from it.
+                const directions: u8 = if (edges.inSideEdge(t.first_x))
+                    dir_ne | dir_e | dir_se | dir_sw | dir_w | dir_nw
+                else if (edges.inTopEdge(t.first_y))
+                    dir_s | dir_se | dir_sw
+                else
+                    0;
+                if (directions != 0) {
+                    const dx_mm = @as(f64, @floatFromInt(x - t.first_x)) / resolution(self.abs_x);
+                    const dy_mm = @as(f64, @floatFromInt(y - t.first_y)) / resolution(self.abs_y);
+                    const dirs = xyDirection(dx_mm, dy_mm);
+                    if ((dirs & directions) != 0 and (dirs & ~directions) == 0) t.state = .none;
+                }
+            }
         } else if (begin and !other_finger and edges.contains(x, y)) {
             t.state = .edge;
         }
@@ -1027,7 +1014,14 @@ pub const Device = struct {
                     self.rel = .{};
                     self.rel_accel.reset();
                     self.abs_dirty = false;
-                    if (self.is_touchpad) self.resetTouch(time, sink);
+                    if (self.is_touchpad) {
+                        for (&self.slots) |*slot| slot.* = .{ .x = slot.x, .y = slot.y, .tool_type = slot.tool_type, .pressure = slot.pressure };
+                        self.syncSlots();
+                        self.st_fingers = 0;
+                        self.prev_active_fingers = 0;
+                        self.touch_accel.reset();
+                        self.endScroll(time, sink);
+                    }
                     return;
                 }
                 if (ev.code != SYN_REPORT) return;
@@ -1165,7 +1159,20 @@ pub const Context = struct {
     }
 
     fn ueventReady(self: *Context, _: linux.fd_t, _: u32) bool {
-        self.drainUevents();
+        if (self.uevent) |*mon| {
+            var buf: [4096]u8 = undefined;
+            var path_buf: [64]u8 = undefined;
+            while (mon.receive(&buf)) |uev| {
+                if (!std.mem.eql(u8, uev.subsystem, "input")) continue;
+                if (!std.mem.startsWith(u8, uev.devname, "input/event")) continue;
+                const path = std.fmt.bufPrintSentinel(&path_buf, "/dev/{s}", .{uev.devname}, 0) catch continue;
+                if (std.mem.eql(u8, uev.action, "add")) {
+                    self.addDevice(path);
+                } else if (std.mem.eql(u8, uev.action, "remove")) {
+                    if (self.indexOfPath(path)) |index| self.removeDeviceAt(index);
+                }
+            }
+        }
         return true;
     }
 
@@ -1179,7 +1186,13 @@ pub const Context = struct {
         while (offset + @sizeOf(InputEvent) <= bytes.len) : (offset += @sizeOf(InputEvent)) {
             const ev = std.mem.bytesToValue(InputEvent, bytes[offset..][0..@sizeOf(InputEvent)]);
             dev.processEvent(ev, self.sink());
-            self.notifyPalmArbitration(dev, ev);
+            if (dev.is_keyboard and ev.type == EV_SYN and ev.code == SYN_DROPPED) self.activity.dwt.releaseKeys();
+            if (dev.is_keyboard and ev.type == EV_KEY and self.activity.dwt.processKey(ev.code, ev.value, ev.timeUs()))
+                self.stopTouchpads(ev.timeMs());
+            if (dev.is_pointing_stick and dev.stick_activity.processEvent(ev)) {
+                self.activity.trackpointMoved(ev.timeUs());
+                self.stopTouchpads(ev.timeMs());
+            }
         }
         self.drm.inputFrame();
         return true;
@@ -1244,17 +1257,14 @@ pub const Context = struct {
     fn addDevice(self: *Context, path: [:0]const u8) void {
         if (self.suspended or self.indexOfPath(path) != null) return;
         const fd = self.drm.openRestricted(path) orelse return;
-        self.addOpenedDevice(fd, path) catch self.drm.closeRestricted(fd);
-    }
-
-    fn addOpenedDevice(self: *Context, fd: linux.fd_t, path: [:0]const u8) !void {
         const probed = Device.probe(fd, path);
-        if (!(probed.is_keyboard or probed.is_relative or probed.is_absolute or probed.is_touchpad)) return error.Unsupported;
-        const dev = try self.allocator.create(Device);
-        errdefer self.allocator.destroy(dev);
+        if (!(probed.is_keyboard or probed.is_relative or probed.is_absolute or probed.is_touchpad)) return self.drm.closeRestricted(fd);
+        const dev = self.allocator.create(Device) catch return self.drm.closeRestricted(fd);
         dev.* = probed;
-        try self.devices.append(self.allocator, dev);
-        errdefer _ = self.devices.pop();
+        self.devices.append(self.allocator, dev) catch {
+            self.allocator.destroy(dev);
+            return self.drm.closeRestricted(fd);
+        };
         dev.context = self;
         dev.activity = &self.activity;
         dev.source = self.loop.read(fd, 64 * @sizeOf(InputEvent), dev, deviceReady);
@@ -1267,34 +1277,8 @@ pub const Context = struct {
         self.closeDevice(dev);
     }
 
-    fn notifyPalmArbitration(self: *Context, dev: *Device, ev: InputEvent) void {
-        if (dev.is_keyboard and ev.type == EV_SYN and ev.code == SYN_DROPPED) self.activity.dwt.releaseKeys();
-        if (dev.is_keyboard and ev.type == EV_KEY and self.activity.dwt.processKey(ev.code, ev.value, ev.timeUs()))
-            self.stopTouchpads(ev.timeMs());
-        if (dev.is_pointing_stick and dev.stick_activity.processEvent(ev)) {
-            self.activity.trackpointMoved(ev.timeUs());
-            self.stopTouchpads(ev.timeMs());
-        }
-    }
-
     fn stopTouchpads(self: *Context, time: u32) void {
         for (self.devices.items) |other| if (other.is_touchpad) other.stopActions(time, self.sink());
-    }
-
-    fn drainUevents(self: *Context) void {
-        const mon = &(self.uevent orelse return);
-        var buf: [4096]u8 = undefined;
-        var path_buf: [64]u8 = undefined;
-        while (mon.receive(&buf)) |uev| {
-            if (!std.mem.eql(u8, uev.subsystem, "input")) continue;
-            if (!std.mem.startsWith(u8, uev.devname, "input/event")) continue;
-            const path = std.fmt.bufPrintSentinel(&path_buf, "/dev/{s}", .{uev.devname}, 0) catch continue;
-            if (std.mem.eql(u8, uev.action, "add")) {
-                self.addDevice(path);
-            } else if (std.mem.eql(u8, uev.action, "remove")) {
-                if (self.indexOfPath(path)) |index| self.removeDeviceAt(index);
-            }
-        }
     }
 };
 

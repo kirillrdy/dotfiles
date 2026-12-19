@@ -377,20 +377,18 @@ const Declarations = struct {
     }
 };
 
-fn stripComments(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
-    if (std.mem.indexOf(u8, text, "/*") == null) return text;
-    var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
-    while (std.mem.indexOfPos(u8, text, i, "/*")) |start| {
-        try out.appendSlice(allocator, text[i..start]);
-        i = if (std.mem.indexOfPos(u8, text, start + 2, "*/")) |end| end + 2 else text.len;
-    }
-    try out.appendSlice(allocator, text[@min(i, text.len)..]);
-    return out.items;
-}
-
 fn parseCss(allocator: std.mem.Allocator, source: []const u8, rules: *std.ArrayList(Rule)) !void {
-    const text = try stripComments(allocator, source);
+    var text = source;
+    if (std.mem.indexOf(u8, source, "/*") != null) {
+        var out: std.ArrayList(u8) = .empty;
+        var pos: usize = 0;
+        while (std.mem.indexOfPos(u8, source, pos, "/*")) |start| {
+            try out.appendSlice(allocator, source[pos..start]);
+            pos = if (std.mem.indexOfPos(u8, source, start + 2, "*/")) |end| end + 2 else source.len;
+        }
+        try out.appendSlice(allocator, source[@min(pos, source.len)..]);
+        text = out.items;
+    }
     var i: usize = 0;
     while (i < text.len) {
         const open = std.mem.indexOfScalarPos(u8, text, i, '{') orelse break;

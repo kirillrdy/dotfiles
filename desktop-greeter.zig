@@ -86,7 +86,11 @@ const Screen = struct {
             state.primary = self;
             state.render();
         }
-        state.updateHover(self, x, y);
+        const target = state.layout(self).hitTest(state.frame(), x, y);
+        if (!std.meta.eql(target, state.hover)) {
+            state.hover = target;
+            state.render();
+        }
     }
     fn leave(self: *Screen, _: *native.Surface) void {
         const state = self.state;
@@ -182,7 +186,7 @@ const State = struct {
                         self.selected = (self.selected + 1) % count;
                         self.render();
                     },
-                    0xff0d, 0xff8d, 0x0020 => self.activateSelected(),
+                    0xff0d, 0xff8d, 0x0020 => if (self.selected < self.users.len) self.selectUser(self.selected) else self.openCustomUsername(),
                     else => {},
                 }
                 return true;
@@ -221,7 +225,21 @@ const State = struct {
     }
 
     pub fn verify(self: *State) bool {
-        return sendAuth(self.io, self.dm_fd, self.activeUsername(), self.prompt.password.value());
+        const username = self.activeUsername();
+        const password = self.prompt.password.value();
+        if (self.dm_fd < 0 or username.len == 0 or username.len > 256 or password.len == 0 or password.len > 1024) return false;
+        var header: [5]u8 = undefined;
+        header[0] = @backingInt(Op.auth);
+        std.mem.writeInt(u16, header[1..3], @intCast(username.len), .little);
+        std.mem.writeInt(u16, header[3..5], @intCast(password.len), .little);
+        const dm: std.Io.File = .{ .handle = self.dm_fd, .flags = .{ .nonblocking = false } };
+        dm.writeStreamingAll(self.io, &header) catch return false;
+        dm.writeStreamingAll(self.io, username) catch return false;
+        dm.writeStreamingAll(self.io, password) catch return false;
+        var reply: [1]u8 = undefined;
+        var reader = dm.readerStreaming(self.io, &.{});
+        reader.interface.readSliceAll(&reply) catch return false;
+        return reply[0] == @backingInt(Reply.ok);
     }
 
     pub fn acceptAuth(_: *State) bool {
@@ -254,22 +272,6 @@ const State = struct {
 
     fn layout(self: *const State, screen: *const Screen) view.Layout {
         return view.Layout.compute(@floatFromInt(screen.surface.width), @floatFromInt(screen.surface.height), self.users.len);
-    }
-
-    fn updateHover(self: *State, screen: *Screen, x: f64, y: f64) void {
-        const target = self.layout(screen).hitTest(self.frame(), x, y);
-        if (!std.meta.eql(target, self.hover)) {
-            self.hover = target;
-            self.render();
-        }
-    }
-
-    fn activateSelected(self: *State) void {
-        if (self.selected < self.users.len) {
-            self.selectUser(self.selected);
-        } else {
-            self.openCustomUsername();
-        }
     }
 
     fn selectUser(self: *State, index: usize) void {
@@ -322,7 +324,15 @@ const State = struct {
         if (self.power_menu_open) {
             self.power_menu_open = false;
             switch (target) {
-                .power_action => |action| self.sendPower(action),
+                .power_action => |action| if (self.dm_fd >= 0) {
+                    const payload = [2]u8{ @backingInt(Op.power), @backingInt(action) };
+                    const dm: std.Io.File = .{ .handle = self.dm_fd, .flags = .{ .nonblocking = false } };
+                    if (dm.writeStreamingAll(self.io, &payload)) {
+                        var reply: [1]u8 = undefined;
+                        var reader = dm.readerStreaming(self.io, &.{});
+                        reader.interface.readSliceAll(&reply) catch {};
+                    } else |_| {}
+                },
                 else => {},
             }
             self.render();
@@ -341,16 +351,6 @@ const State = struct {
         }
     }
 
-    fn sendPower(self: *State, action: view.PowerAction) void {
-        if (self.dm_fd < 0) return;
-        const payload = [2]u8{ @backingInt(Op.power), @backingInt(action) };
-        const dm: std.Io.File = .{ .handle = self.dm_fd, .flags = .{ .nonblocking = false } };
-        dm.writeStreamingAll(self.io, &payload) catch return;
-        var reply: [1]u8 = undefined;
-        var reader = dm.readerStreaming(self.io, &.{});
-        reader.interface.readSliceAll(&reply) catch {};
-    }
-
     fn submitPassword(self: *State) void {
         if (self.activeUsername().len == 0) return;
         self.prompt.authenticate();
@@ -367,22 +367,6 @@ const State = struct {
 fn readable(io: std.Io, file_path: []const u8) bool {
     std.Io.Dir.cwd().access(io, file_path, .{ .read = true }) catch return false;
     return true;
-}
-
-fn sendAuth(io: std.Io, fd: linux.fd_t, username: []const u8, password: []const u8) bool {
-    if (fd < 0 or username.len == 0 or username.len > 256 or password.len == 0 or password.len > 1024) return false;
-    var header: [5]u8 = undefined;
-    header[0] = @backingInt(Op.auth);
-    std.mem.writeInt(u16, header[1..3], @intCast(username.len), .little);
-    std.mem.writeInt(u16, header[3..5], @intCast(password.len), .little);
-    const dm: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
-    dm.writeStreamingAll(io, &header) catch return false;
-    dm.writeStreamingAll(io, username) catch return false;
-    dm.writeStreamingAll(io, password) catch return false;
-    var reply: [1]u8 = undefined;
-    var reader = dm.readerStreaming(io, &.{});
-    reader.interface.readSliceAll(&reply) catch return false;
-    return reply[0] == @backingInt(Reply.ok);
 }
 
 fn onSignal(self: *State) bool {

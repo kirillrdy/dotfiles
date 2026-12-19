@@ -316,22 +316,6 @@ pub const View = struct {
         }
     }
 
-    fn syncCustomText(self: *View, value: []const u8) void {
-        const clamped = value[0..@min(value.len, self.custom_text_buf.len)];
-        if (clamped.len == self.custom_text_len and std.mem.eql(u8, self.custom_text_buf[0..self.custom_text_len], clamped)) return;
-        if (self.custom_entry_mask) |mask| mask.deinit(self.allocator);
-        if (self.custom_title_mask) |mask| mask.deinit(self.allocator);
-        self.custom_entry_mask = null;
-        self.custom_title_mask = null;
-        @memset(&self.custom_text_buf, 0);
-        @memcpy(self.custom_text_buf[0..clamped.len], clamped);
-        self.custom_text_len = clamped.len;
-        if (clamped.len == 0 or self.scale == 0) return;
-        const slice: []const u8 = self.custom_text_buf[0..clamped.len];
-        self.custom_entry_mask = login.label(self.allocator, &self.renderer, slice, 400, 14.667, self.scale);
-        self.custom_title_mask = login.label(self.allocator, &self.renderer, slice, 800, 20, self.scale);
-    }
-
     fn maskExtent(self: *const View, mask: ?text.Mask) [2]f64 {
         return login.maskExtent(mask, self.scale);
     }
@@ -346,7 +330,21 @@ pub const View = struct {
 
     pub fn paint(self: *View, target: raster.Buffer, scale: u32, frame: Frame) void {
         self.prepare(scale) catch {};
-        self.syncCustomText(frame.username_text);
+        const clamped = frame.username_text[0..@min(frame.username_text.len, self.custom_text_buf.len)];
+        if (clamped.len != self.custom_text_len or !std.mem.eql(u8, self.custom_text_buf[0..self.custom_text_len], clamped)) {
+            if (self.custom_entry_mask) |mask| mask.deinit(self.allocator);
+            if (self.custom_title_mask) |mask| mask.deinit(self.allocator);
+            self.custom_entry_mask = null;
+            self.custom_title_mask = null;
+            @memset(&self.custom_text_buf, 0);
+            @memcpy(self.custom_text_buf[0..clamped.len], clamped);
+            self.custom_text_len = clamped.len;
+            if (clamped.len != 0 and self.scale != 0) {
+                const slice: []const u8 = self.custom_text_buf[0..clamped.len];
+                self.custom_entry_mask = login.label(self.allocator, &self.renderer, slice, 400, 14.667, self.scale);
+                self.custom_title_mask = login.label(self.allocator, &self.renderer, slice, 800, 20, self.scale);
+            }
+        }
         raster.fill(target, .{ .x = 0, .y = 0, .width = target.width, .height = target.height }, background_pixel, .source);
         const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(scale) };
         const width = @as(f64, @floatFromInt(target.width)) / canvas.scale;

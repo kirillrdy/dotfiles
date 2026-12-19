@@ -791,24 +791,39 @@ pub const Card = struct {
                 continue;
             }
             if (known != null) continue;
-            const crtc = self.freeCrtc(info.encoders, crtcs[0..@min(crtcs.len, resources.count_crtcs)]) orelse continue;
+            const crtc_ids = crtcs[0..@min(crtcs.len, resources.count_crtcs)];
+            const free_crtc: ?u5 = for (info.encoders) |encoder_id| {
+                var encoder: Encoder = .{ .encoder_id = encoder_id };
+                if (!call(self.fd, ioctl.get_encoder, &encoder)) continue;
+                const usable: ?u5 = for (crtc_ids, 0..) |id, index| {
+                    if (index >= 32) break null;
+                    if (encoder.possible_crtcs & (@as(u32, 1) << @intCast(index)) == 0) continue;
+                    const used = for (self.displays.items) |display| {
+                        if (display.crtc == id) break true;
+                    } else false;
+                    if (!used) break @as(u5, @intCast(index));
+                } else null;
+                if (usable) |found| break found;
+            } else null;
+            const crtc_index = free_crtc orelse continue;
+            const crtc_id = crtc_ids[crtc_index];
             var mode = info.modes[0];
             for (info.modes) |candidate| if (candidate.type & ModeInfo.type_preferred != 0) {
                 mode = candidate;
                 break;
             };
-            const planes = self.findPlanes(crtc.index);
+            const planes = self.findPlanes(crtc_index);
             const display = try allocator.create(Display);
             errdefer allocator.destroy(display);
             const modes = try allocator.dupe(ModeInfo, info.modes);
             errdefer allocator.free(modes);
-            display.* = .{ .card = self, .connector = connector_id, .crtc = crtc.id, .primary_plane = planes.primary, .cursor_plane = planes.cursor, .mode = mode, .mm_width = info.header.mm_width, .mm_height = info.header.mm_height, .modes = modes };
+            display.* = .{ .card = self, .connector = connector_id, .crtc = crtc_id, .primary_plane = planes.primary, .cursor_plane = planes.cursor, .mode = mode, .mm_width = info.header.mm_width, .mm_height = info.header.mm_height, .modes = modes };
             const names = [_][]const u8{ "Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS", "Component", "DIN", "DP", "HDMI-A", "HDMI-B", "TV", "eDP", "Virtual", "DSI", "DPI", "Writeback", "SPI", "USB" };
             const kind = info.header.connector_type;
             const base = if (kind < names.len) names[kind] else "Unknown";
             display.name_len = (std.fmt.bufPrint(&display.name_buffer, "{s}-{d}", .{ base, info.header.connector_type_id }) catch base).len;
             if (self.findProperty(connector_id, object_connector, "vrr_capable")) |property| display.vrr_capable = property.value != 0;
-            if (self.findProperty(crtc.id, object_crtc, "VRR_ENABLED")) |property| display.vrr_enabled = property.value != 0;
+            if (self.findProperty(crtc_id, object_crtc, "VRR_ENABLED")) |property| display.vrr_enabled = property.value != 0;
             try self.displays.append(allocator, display);
             errdefer _ = self.displays.pop();
             try added.append(allocator, display);
@@ -845,22 +860,6 @@ pub const Card = struct {
             allocator.free(modes);
             allocator.free(encoders);
             header = full;
-        }
-        return null;
-    }
-
-    fn freeCrtc(self: *Card, encoder_ids: []const u32, crtcs: []const u32) ?struct { id: u32, index: u5 } {
-        for (encoder_ids) |encoder_id| {
-            var encoder: Encoder = .{ .encoder_id = encoder_id };
-            if (!call(self.fd, ioctl.get_encoder, &encoder)) continue;
-            for (crtcs, 0..) |crtc, index| {
-                if (index >= 32) break;
-                if (encoder.possible_crtcs & (@as(u32, 1) << @intCast(index)) == 0) continue;
-                const used = for (self.displays.items) |display| {
-                    if (display.crtc == crtc) break true;
-                } else false;
-                if (!used) return .{ .id = crtc, .index = @intCast(index) };
-            }
         }
         return null;
     }

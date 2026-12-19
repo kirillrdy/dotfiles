@@ -236,7 +236,16 @@ pub fn main(init: std.process.Init) !void {
     } else null;
     if (std.mem.eql(u8, verb, "compositor")) handle = try compositor.Handle.start(allocator, io, environ, loop, &resources, .session);
     const name = std.fs.path.basename(args[0]);
-    if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try runAskpass(init, environ, loop, &resources, args));
+    if (std.mem.eql(u8, name, "desktop-askpass")) {
+        if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return helperStatus(1);
+        const text = if (args.len > 1) args[1] else "Enter your SSH passphrase:";
+        const hint = environ.get("SSH_ASKPASS_PROMPT");
+        const dialog = auth_dialog.Dialog.create(init.gpa, init.io, environ, loop, &resources, askpass_view.Mode.fromHint(hint), text, .{}) catch return helperStatus(1);
+        dialog.run();
+        const status = dialog.writeAnswer(init.io, std.Io.File.stdout());
+        dialog.destroy();
+        return helperStatus(try status);
+    }
     if (std.mem.eql(u8, name, "xdg-open")) return helperStatus(try runOpen(allocator, io, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(allocator, io, environ, loop, args[1..]));
     if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(allocator, io, environ, loop, args[1..]));
@@ -316,10 +325,6 @@ fn announceSession(allocator: std.mem.Allocator, environ: *const std.process.Env
     } else unset.appendAssumeCapacity(name);
     const reply = try connection.callBlocking(.{ .destination = "org.freedesktop.systemd1", .path = "/org/freedesktop/systemd1", .interface = "org.freedesktop.systemd1.Manager", .member = "UnsetAndSetEnvironment" }, .{ @as([]const []const u8, unset.items), @as([]const []const u8, assignments.items) }, 10000);
     reply.deinit();
-    try notifyReady(connection.io, socket_path);
-}
-
-fn notifyReady(io: std.Io, socket_path: []const u8) !void {
     var address: linux.sockaddr.un = .{ .path = @splat(0) };
     if (socket_path.len == 0 or socket_path.len >= address.path.len) return error.InvalidNotifySocket;
     @memcpy(address.path[0..socket_path.len], socket_path);
@@ -327,7 +332,7 @@ fn notifyReady(io: std.Io, socket_path: []const u8) !void {
     const opened = linux.socket(linux.AF.UNIX, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0);
     if (linux.errno(opened) != .SUCCESS) return error.NotifyFailed;
     const fd: i32 = @intCast(opened);
-    defer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
+    defer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, connection.io);
     const message = "READY=1";
     const length: linux.socklen_t = @intCast(@offsetOf(linux.sockaddr.un, "path") + socket_path.len);
     if (linux.errno(linux.sendto(fd, message, message.len, 0, @ptrCast(&address), length)) != .SUCCESS) return error.NotifyFailed;
@@ -347,15 +352,6 @@ fn runOpen(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     };
     @import("desktop-appinfo.zig").launchDefaultForUri(environ, allocator, resources, loop, uri) catch return 1;
     return 0;
-}
-fn runAskpass(init: std.process.Init, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
-    if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return 1;
-    const text = if (args.len > 1) args[1] else "Enter your SSH passphrase:";
-    const hint = environ.get("SSH_ASKPASS_PROMPT");
-    const dialog = auth_dialog.Dialog.create(init.gpa, init.io, environ, loop, resources, askpass_view.Mode.fromHint(hint), text, .{}) catch return 1;
-    defer dialog.destroy();
-    dialog.run();
-    return dialog.writeAnswer(init.io, std.Io.File.stdout());
 }
 fn helperStatus(status: u8) void {
     if (status != 0) std.process.exit(status);

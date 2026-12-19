@@ -237,21 +237,6 @@ pub const SelectionOverlay = struct {
             const owner = self.owner;
             owner.cancel();
         }
-        fn updateLabel(self: *Layer, rect: Rect) void {
-            const scale = self.surface.output.scale;
-            const size: [2]i32 = .{ rect.w, rect.h };
-            if (std.mem.eql(i32, &self.label_size, &size) and self.label_scale == scale) return;
-            var buffer: [64]u8 = undefined;
-            const value = std.fmt.bufPrint(&buffer, "{d} × {d}", .{ rect.w, rect.h }) catch return;
-            const next = self.renderer.renderLayout(self.owner.allocator, value, .{ .weight = 700, .size = @floatFromInt(11 * scale), .origin = .baseline }) catch |err| {
-                std.log.warn("selection label: {s}", .{@errorName(err)});
-                return;
-            };
-            if (self.label) |old| old.deinit(self.owner.allocator);
-            self.label = next;
-            self.label_size = size;
-            self.label_scale = scale;
-        }
         fn motion(self: *Layer, _: *native.Surface, x: f64, y: f64) void {
             if (self.owner.done or !self.owner.dragging or self.owner.active != self) return;
             self.owner.current_x = x;
@@ -403,8 +388,31 @@ pub const SelectionOverlay = struct {
             layer.hint.?.paint(.{ .target = buffer, .scale = 1 }, @floatFromInt(32 * scale), @floatFromInt(40 * scale), raster.hex(0xffffff));
             return;
         }
-        if (selected) |rect| if (rect.w > 1 and rect.h > 1) layer.updateLabel(rect);
-        paintSelection(buffer, layer.surface.output.scale, selected, layer.label);
+        const scale = layer.surface.output.scale;
+        if (selected) |rect| if (rect.w > 1 and rect.h > 1) {
+            const size: [2]i32 = .{ rect.w, rect.h };
+            if (!std.mem.eql(i32, &layer.label_size, &size) or layer.label_scale != scale) {
+                var label_buffer: [64]u8 = undefined;
+                if (std.fmt.bufPrint(&label_buffer, "{d} × {d}", .{ rect.w, rect.h })) |value| {
+                    if (layer.renderer.renderLayout(layer.owner.allocator, value, .{ .weight = 700, .size = @floatFromInt(11 * scale), .origin = .baseline })) |next| {
+                        if (layer.label) |old| old.deinit(layer.owner.allocator);
+                        layer.label = next;
+                        layer.label_size = size;
+                        layer.label_scale = scale;
+                    } else |err| std.log.warn("selection label: {s}", .{@errorName(err)});
+                } else |_| {}
+            }
+        };
+        paintSelectionRegion(buffer, scale, selected);
+        const rect = selected orelse return;
+        if (rect.w <= 1 or rect.h <= 1) return;
+        const factor: i32 = @intCast(scale);
+        const width: i32 = @intCast(buffer.width / scale);
+        const height: i32 = @intCast(buffer.height / scale);
+        const label_x = @max(0, @min(rect.x, width - 90)) * factor;
+        const label_y = @max(0, @min(rect.y + rect.h + 6, height - 22)) * factor;
+        raster.fill(buffer, .{ .x = label_x, .y = label_y, .width = 90 * scale, .height = 22 * scale }, 0xd9161616, .over);
+        if (layer.label) |value| raster.mask(buffer, .{ .x = label_x + 8 * factor + value.left, .y = label_y + 15 * factor + value.top, .width = value.width, .height = value.height }, value.pixels, .{ .red = 1, .green = 1, .blue = 1 });
     }
 };
 
@@ -424,19 +432,6 @@ fn paintSelectionRegion(buffer: raster.Buffer, scale: u32, selected: ?Rect) void
     raster.fill(buffer, .{ .x = x - factor, .y = y + @as(i32, @intCast(h)) - factor, .width = horizontal, .height = 2 * scale }, blue, .source);
     raster.fill(buffer, .{ .x = x - factor, .y = y + factor, .width = 2 * scale, .height = h - 2 * scale }, blue, .source);
     raster.fill(buffer, .{ .x = x + @as(i32, @intCast(w)) - factor, .y = y + factor, .width = 2 * scale, .height = h - 2 * scale }, blue, .source);
-}
-
-fn paintSelection(buffer: raster.Buffer, scale: u32, selected: ?Rect, label: ?fonts.Mask) void {
-    paintSelectionRegion(buffer, scale, selected);
-    const rect = selected orelse return;
-    if (rect.w <= 1 or rect.h <= 1) return;
-    const factor: i32 = @intCast(scale);
-    const width: i32 = @intCast(buffer.width / scale);
-    const height: i32 = @intCast(buffer.height / scale);
-    const label_x = @max(0, @min(rect.x, width - 90)) * factor;
-    const label_y = @max(0, @min(rect.y + rect.h + 6, height - 22)) * factor;
-    raster.fill(buffer, .{ .x = label_x, .y = label_y, .width = 90 * scale, .height = 22 * scale }, 0xd9161616, .over);
-    if (label) |value| raster.mask(buffer, .{ .x = label_x + 8 * factor + value.left, .y = label_y + 15 * factor + value.top, .width = value.width, .height = value.height }, value.pixels, .{ .red = 1, .green = 1, .blue = 1 });
 }
 
 pub const Service = struct {

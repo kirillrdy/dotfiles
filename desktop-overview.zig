@@ -207,21 +207,20 @@ pub const Overview = struct {
             const duplicate = for (client.windows.items[0..i]) |previous| {
                 if (std.mem.eql(u8, previous.app_id, window.app_id)) break true;
             } else false;
-            if (!duplicate) self.appendDash(window);
+            if (!duplicate) {
+                var app: ?*appinfo.App = null;
+                for (self.launcher.entries.items) |candidate| if (candidate.info.id.len > 0 and matchesApp(window.app_id, candidate.info.id)) {
+                    app = candidate.info;
+                    break;
+                };
+                const title: []const u8 = if (app) |application| application.name else window.title;
+                self.dash_view.add(title, app, window.id, window.icon) catch @panic("out of memory");
+            }
         };
         self.dash_view.add("Show Applications", null, null, null) catch @panic("out of memory");
         self.dash_view.items.items[self.dash_view.items.items.len - 1].show_apps = true;
         self.dash_view.relayout(@intCast(@max(1, self.monitor.width)), @intCast(@max(1, self.monitor.height)));
         self.redrawSelf();
-    }
-    fn appendDash(self: *Overview, window: *Window) void {
-        var app: ?*appinfo.App = null;
-        for (self.launcher.entries.items) |candidate| if (candidate.info.id.len > 0 and matchesApp(window.app_id, candidate.info.id)) {
-            app = candidate.info;
-            break;
-        };
-        const title: []const u8 = if (app) |application| application.name else window.title;
-        self.dash_view.add(title, app, window.id, window.icon) catch @panic("out of memory");
     }
     fn hideTooltip(self: *Overview) void {
         self.native.loop.cancel(&self.tooltip_timer);
@@ -231,7 +230,19 @@ pub const Overview = struct {
         const index = self.dash_view.hover orelse if (self.dash_view.keyboard_focus) self.dash_view.focus else return;
         if (index >= self.dash_view.items.items.len) return;
         const scale = self.surface.?.output.scale;
-        self.dash_view.prepareTooltip(index, scale) catch return;
+        const dash = &self.dash_view;
+        if (dash.tooltip_index != index or dash.tooltip_scale != scale) {
+            dash.invalidateTooltip();
+            const factor: f64 = @floatFromInt(scale);
+            dash.tooltip_mask = dash.renderer.renderLayout(dash.allocator, dash.items.items[index].title, .{ .size = 14.6666666667, .scale = factor, .line_height = 19 * scale }) catch return;
+            if (dash.tooltip_mask.?.logical_width > 360 * scale) {
+                dash.tooltip_mask.?.deinit(dash.allocator);
+                dash.tooltip_mask = null;
+                dash.tooltip_mask = dash.renderer.renderLayout(dash.allocator, dash.items.items[index].title, .{ .size = 14.6666666667, .scale = factor, .line_height = 19 * scale, .width = 360 * scale, .lines = 1, .ellipsize = true }) catch return;
+            }
+            dash.tooltip_index = index;
+            dash.tooltip_scale = scale;
+        }
         const mask = self.dash_view.tooltip_mask.?;
         const width = @divTrunc(mask.logical_width, scale) + 26;
         const height = @divTrunc(mask.logical_height, scale) + 14;
@@ -241,31 +252,6 @@ pub const Overview = struct {
         self.tooltip = .{ .x = std.math.clamp(left, 8, @max(8, stage_width - @as(f64, @floatFromInt(width)) - 8)), .y = @as(f64, @floatFromInt(self.surface.?.height)) - @as(f64, @floatFromInt(self.dash_view.layout.height + 8 + height)), .width = width, .height = height };
         self.tooltip_visible = true;
         self.redrawSelf();
-    }
-    fn dashPress(self: *Overview, event: Pointer) void {
-        if (event.button != 1) return;
-        self.hideTooltip();
-        self.focusPart(.dash);
-        self.dash_view.keyboard_focus = false;
-        self.dash_view.pressed = self.dash_view.layout.hit(event.x, event.y);
-        self.redrawSelf();
-    }
-    fn dashRelease(self: *Overview, event: Pointer) void {
-        if (event.button != 1) return;
-        const pressed = self.dash_view.pressed;
-        self.dash_view.pressed = null;
-        if (pressed) |index| if (self.dash_view.layout.hit(event.x, event.y) == index) self.activateDash(index);
-        self.redrawSelf();
-    }
-
-    fn hoverDash(self: *Overview, x: f64, y: f64) void {
-        const index = self.dash_view.layout.hit(x, y);
-        if (index != self.dash_view.hover) {
-            self.hideTooltip();
-            self.dash_view.hover = index;
-            if (index != null) self.native.loop.after(&self.tooltip_timer, 300, self, showTooltip);
-            self.redrawSelf();
-        }
     }
     fn dashLeave(self: *Overview) void {
         self.hideTooltip();
@@ -348,21 +334,6 @@ pub const Overview = struct {
         if (self.surface) |surface| surface.hide();
         if (self.background) |background| background.hide();
     }
-    fn escape(self: *Overview) void {
-        if (self.launcher.searchText().len != 0) self.launcher.setSearch("") catch {} else if (self.apps_mode) {
-            self.apps_mode = false;
-            self.updateMode();
-        } else self.launcher.hide();
-        if (!self.apps_mode and self.launcher.visible_window) self.focusPart(.stage);
-    }
-    fn toggleApps(self: *Overview) void {
-        self.apps_mode = !self.apps_mode;
-        self.launcher.setSearch("") catch {};
-        self.updateMode();
-        if (self.apps_mode) {
-            self.focusPart(.grid);
-        } else self.focusPart(.stage);
-    }
     pub fn activateRunning(self: *Overview, app: *appinfo.App) bool {
         const client = self.client orelse return false;
         if (app.id.len == 0) return false;
@@ -377,7 +348,15 @@ pub const Overview = struct {
         if (index >= self.dash_view.items.items.len) return;
         self.hideTooltip();
         const item = self.dash_view.items.items[index];
-        if (item.show_apps) return self.toggleApps();
+        if (item.show_apps) {
+            self.apps_mode = !self.apps_mode;
+            self.launcher.setSearch("") catch {};
+            self.updateMode();
+            if (self.apps_mode) {
+                self.focusPart(.grid);
+            } else self.focusPart(.stage);
+            return;
+        }
         if (item.window_id) |id| if (self.client) |client| for (client.windows.items) |window| if (std.mem.eql(u8, window.id, id)) {
             client.activate(window);
             self.launcher.hide();
@@ -387,7 +366,11 @@ pub const Overview = struct {
     }
     fn key(self: *Overview, sym: u32, modifiers: u32) bool {
         if (sym == keyboard.keys.Escape) {
-            self.escape();
+            if (self.launcher.searchText().len != 0) self.launcher.setSearch("") catch {} else if (self.apps_mode) {
+                self.apps_mode = false;
+                self.updateMode();
+            } else self.launcher.hide();
+            if (!self.apps_mode and self.launcher.visible_window) self.focusPart(.stage);
             return true;
         }
         const dash_focused = self.focus_part == .dash;
@@ -456,14 +439,11 @@ pub const Overview = struct {
                 return true;
             }
         }
-        return self.launcherKey(sym, modifiers);
-    }
-    fn keyRelease(self: *Overview, sym: u32) bool {
-        if (sym == keyboard.keys.Super_L or sym == keyboard.keys.Super_R) {
-            if (self.transition.shown) self.launcher.hide() else self.present();
-            return true;
+        const handled = apps.keyPress(&self.launcher, sym, modifiers);
+        if (handled) {
+            if (self.launcher.search_focus) self.focusPart(.search) else if (self.apps_mode or self.launcher.searchText().len != 0) self.focusPart(.grid);
         }
-        return false;
+        return handled;
     }
     fn selectNext(self: *Overview, direction: i32) void {
         const client = self.client orelse return;
@@ -513,16 +493,6 @@ pub const Overview = struct {
         const index = @floor((x - geom.left + geom.spacing / 2) / geom.step);
         if (index < 0 or index >= @as(f64, @floatFromInt(client.count))) return null;
         return @intFromFloat(index);
-    }
-    fn smallWorkspaceAt(self: *const Overview, x: f64, y: f64) ?u32 {
-        const client = self.client orelse return null;
-        if (client.count == 0 or !self.apps_mode) return null;
-        const layout = self.fitAllLayout(client.count, @floatFromInt(self.stage.width), @floatFromInt(self.stage.height));
-        for (0..client.count) |i| {
-            const bg = layout.cardRect(i, self.workspacePosition());
-            if (x >= bg.x and x <= bg.x + bg.width and y >= bg.y and y <= bg.y + bg.height) return @intCast(i);
-        }
-        return null;
     }
     fn closeHit(target: Rect, x: f64, y: f64) bool {
         const preview = view.previewRect(target, true, 1);
@@ -578,8 +548,13 @@ pub const Overview = struct {
             self.close_pressed = false;
         }
         if (self.apps_mode) {
-            if (event.button == 1 and !self.dragging) {
-                if (self.smallWorkspaceAt(event.x, event.y)) |index| {
+            if (event.button == 1 and !self.dragging and client.count != 0) {
+                const layout = self.fitAllLayout(client.count, @floatFromInt(self.stage.width), @floatFromInt(self.stage.height));
+                const clicked: ?u32 = for (0..client.count) |i| {
+                    const bg = layout.cardRect(i, self.workspacePosition());
+                    if (event.x >= bg.x and event.x <= bg.x + bg.width and event.y >= bg.y and event.y <= bg.y + bg.height) break @intCast(i);
+                } else null;
+                if (clicked) |index| {
                     client.switchWorkspace(index);
                     self.transition.finish();
                     self.apps_mode = false;
@@ -683,20 +658,18 @@ pub const Overview = struct {
         self.launcher.search_input.?.focus(part == .search);
         self.redrawSelf();
     }
-    fn launcherKey(self: *Overview, sym: u32, modifiers: u32) bool {
-        const handled = apps.keyPress(&self.launcher, sym, modifiers);
-        if (handled) {
-            if (self.launcher.search_focus) self.focusPart(.search) else if (self.apps_mode or self.launcher.searchText().len != 0) self.focusPart(.grid);
-        }
-        return handled;
-    }
     fn symbol(self: *Overview, _: *wire.Surface, value: u32, modifiers: u32, pressed: bool) bool {
         if (!self.transition.shown) {
             if (!pressed and (value == keyboard.keys.Super_L or value == keyboard.keys.Super_R)) self.present();
             return true;
         }
         self.modifiers = modifiers;
-        return if (pressed) self.key(value, modifiers) else self.keyRelease(value);
+        if (pressed) return self.key(value, modifiers);
+        if (value == keyboard.keys.Super_L or value == keyboard.keys.Super_R) {
+            if (self.transition.shown) self.launcher.hide() else self.present();
+            return true;
+        }
+        return false;
     }
     fn inputText(self: *Overview, _: *wire.Surface, value: []const u8) void {
         if (!self.transition.shown) return;
@@ -748,7 +721,15 @@ pub const Overview = struct {
         const event: Pointer = .{ .x = x - region.x, .y = y - region.y };
         switch (current) {
             .stage => self.motion(event),
-            .dash => self.hoverDash(event.x, event.y),
+            .dash => {
+                const index = self.dash_view.layout.hit(event.x, event.y);
+                if (index != self.dash_view.hover) {
+                    self.hideTooltip();
+                    self.dash_view.hover = index;
+                    if (index != null) self.native.loop.after(&self.tooltip_timer, 300, self, showTooltip);
+                    self.redrawSelf();
+                }
+            },
             .search => apps.motion(&self.launcher, .search, event.x, event.y),
             .grid => apps.motion(&self.launcher, .grid, event.x, event.y),
             else => {},
@@ -771,7 +752,19 @@ pub const Overview = struct {
                 self.focusPart(.stage);
                 if (down) self.press(event) else self.release(event);
             },
-            .dash => if (down) self.dashPress(event) else self.dashRelease(event),
+            .dash => if (event.button == 1) {
+                if (down) {
+                    self.hideTooltip();
+                    self.focusPart(.dash);
+                    self.dash_view.keyboard_focus = false;
+                    self.dash_view.pressed = self.dash_view.layout.hit(event.x, event.y);
+                } else {
+                    const pressed = self.dash_view.pressed;
+                    self.dash_view.pressed = null;
+                    if (pressed) |index| if (self.dash_view.layout.hit(event.x, event.y) == index) self.activateDash(index);
+                }
+                self.redrawSelf();
+            },
             .strip => if (down) if (self.workspaceAt(event.x)) |index| if (self.client) |client| client.switchWorkspace(index),
             .search, .grid => if (event.button == 1) {
                 self.focusPart(current);
@@ -891,7 +884,10 @@ pub const Overview = struct {
             .strip => self.paintStrip(canvas, @as(f64, @floatFromInt(target.width)) / canvas.scale),
             .stage => self.paintStage(canvas, @as(f64, @floatFromInt(target.width)) / canvas.scale, @as(f64, @floatFromInt(target.height)) / canvas.scale),
             .dash => self.dash_view.paint(target, scale) catch {},
-            .tooltip => self.dash_view.paintTooltip(target, scale),
+            .tooltip => {
+                @memset(target.pixels, 0);
+                if (self.dash_view.tooltip_mask) |mask| view.paintPillMask(canvas, .{ .x = 0, .y = 0, .width = @as(f64, @floatFromInt(target.width)) / canvas.scale, .height = @as(f64, @floatFromInt(target.height)) / canvas.scale }, mask, raster.hex(0xffffff));
+            },
             else => {},
         }
     }
@@ -1194,7 +1190,14 @@ const Windows = struct {
             }
             if (!std.mem.eql(u8, window.app_id, placed.appId()) or known == null) {
                 setString(self.allocator, &window.app_id, placed.appId());
-                self.loadIcon(window);
+                if (window.icon) |icon| self.allocator.free(icon.pixels);
+                window.icon = null;
+                var filename: [1024]u8 = undefined;
+                const info = if (std.fmt.bufPrint(&filename, "{s}.desktop", .{window.app_id})) |path|
+                    appinfo.lookup(self.resources, path) orelse appinfo.lookup(self.resources, window.app_id)
+                else |_|
+                    null;
+                window.icon = icons.loadApp(self.resources, self.allocator, if (info) |app| app.icon else null, 128, null, "application-x-executable");
                 dirty = true;
             }
             const geom = Rect{ .x = @floatFromInt(placed.x), .y = @floatFromInt(placed.y), .width = @floatFromInt(@max(1, placed.width)), .height = @floatFromInt(@max(1, placed.height)) };
@@ -1206,16 +1209,6 @@ const Windows = struct {
             }
         }
         return dirty;
-    }
-    fn loadIcon(self: *Windows, window: *Window) void {
-        if (window.icon) |icon| self.allocator.free(icon.pixels);
-        window.icon = null;
-        var filename: [1024]u8 = undefined;
-        const info = if (std.fmt.bufPrint(&filename, "{s}.desktop", .{window.app_id})) |path|
-            appinfo.lookup(self.resources, path) orelse appinfo.lookup(self.resources, window.app_id)
-        else |_|
-            null;
-        window.icon = icons.loadApp(self.resources, self.allocator, if (info) |app| app.icon else null, 128, null, "application-x-executable");
     }
 };
 
@@ -1559,28 +1552,6 @@ const native_dash = struct {
             self.tooltip_index = null;
             self.tooltip_scale = 0;
         }
-        pub fn prepareTooltip(self: *View, index: usize, scale: u32) !void {
-            if (self.tooltip_index == index and self.tooltip_scale == scale) return;
-            self.invalidateTooltip();
-            const factor: f64 = @floatFromInt(scale);
-            self.tooltip_mask = try self.renderer.renderLayout(self.allocator, self.items.items[index].title, .{ .size = 14.6666666667, .scale = factor, .line_height = 19 * scale });
-            if (self.tooltip_mask.?.logical_width > 360 * scale) {
-                self.tooltip_mask.?.deinit(self.allocator);
-                self.tooltip_mask = null;
-                self.tooltip_mask = try self.renderer.renderLayout(self.allocator, self.items.items[index].title, .{ .size = 14.6666666667, .scale = factor, .line_height = 19 * scale, .width = 360 * scale, .lines = 1, .ellipsize = true });
-            }
-            self.tooltip_index = index;
-            self.tooltip_scale = scale;
-        }
-        pub fn paintTooltip(self: *View, target: raster.Buffer, scale: u32) void {
-            @memset(target.pixels, 0);
-            const mask = self.tooltip_mask orelse return;
-            const factor: f64 = @floatFromInt(scale);
-            const canvas: raster.Canvas = .{ .target = target, .scale = factor };
-            const width = @as(f64, @floatFromInt(target.width)) / factor;
-            const height = @as(f64, @floatFromInt(target.height)) / factor;
-            view.paintPillMask(canvas, .{ .x = 0, .y = 0, .width = width, .height = height }, mask, color(0xffffff));
-        }
         pub fn paint(self: *View, target: raster.Buffer, scale: u32) !void {
             @memset(target.pixels, 0);
             const factor: f64 = @floatFromInt(scale);
@@ -1639,21 +1610,17 @@ const view = struct {
         };
     }
 
-    fn physRegion(r: Rect) raster.Region {
-        const x0: i32 = @intFromFloat(@floor(r.x));
-        const y0: i32 = @intFromFloat(@floor(r.y));
-        const x1: i32 = @intFromFloat(@ceil(r.x + r.width));
-        const y1: i32 = @intFromFloat(@ceil(r.y + r.height));
-        return .{ .x = x0, .y = y0, .width = @intCast(@max(0, x1 - x0)), .height = @intCast(@max(0, y1 - y0)) };
-    }
-
     fn drawImage(canvas: Canvas, pixels: raster.Image, r: Rect, clip: Rect, clip_radius: f64, opacity: f64, animated: bool) void {
         if (opacity <= 0 or r.width <= 0 or r.height <= 0) return;
         const pr = physRect(canvas, r);
         const pc = physRect(canvas, clip);
         std.debug.assert(pixels.format == .argb);
+        const x0: i32 = @intFromFloat(@floor(pc.x));
+        const y0: i32 = @intFromFloat(@floor(pc.y));
+        const x1: i32 = @intFromFloat(@ceil(pc.x + pc.width));
+        const y1: i32 = @intFromFloat(@ceil(pc.y + pc.height));
         raster.blitWithOptions(canvas.target, pixels, pr, .{
-            .clip = physRegion(pc),
+            .clip = .{ .x = x0, .y = y0, .width = @intCast(@max(0, x1 - x0)), .height = @intCast(@max(0, y1 - y0)) },
             .shape = if (clip_radius > 0) pc.shape(clip_radius * canvas.scale) else null,
             .opacity = opacity,
             .filter = if (animated) .bilinear else .good,

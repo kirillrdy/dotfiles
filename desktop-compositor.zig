@@ -296,21 +296,6 @@ const Surface = struct {
         return .{ .acquire = acquire, .release = release };
     }
 
-    fn useAcquirePoint(self: *Surface, point: SyncPoint) void {
-        defer point.timeline.unref();
-        if (self.acquire_fence >= 0) std.Io.File.close(.{ .handle = self.acquire_fence, .flags = .{ .nonblocking = false } }, self.comp.io);
-        self.acquire_fence = -1;
-        const timeline = point.timeline.timeline;
-        const timeout_ns = 50 * std.time.ns_per_ms;
-        if (timeline.waitSubmitted(self.comp.io, point.value, timeout_ns)) {
-            if (timeline.exportPoint(point.value)) |fence| {
-                self.acquire_fence = fence;
-                return;
-            }
-        }
-        _ = timeline.waitSignalled(self.comp.io, point.value, timeout_ns);
-    }
-
     fn syncTexture(self: *Surface, renderer: *Gpu.Renderer) void {
         if (!self.texture_stale) return;
         self.texture_stale = false;
@@ -340,20 +325,6 @@ const Surface = struct {
             return false;
         };
         return true;
-    }
-
-    fn cpuReady(self: *Surface) bool {
-        if (self.held != null and self.cpu_stale) {
-            const renderer = self.comp.renderer orelse return false;
-            if (!self.ensurePixels(@as(usize, self.width) * self.height)) return false;
-            self.syncTexture(renderer);
-            if (!renderer.readTexture(self.texture orelse return false, self.width, self.height, self.pixels)) return false;
-            if (self.opaque_format) for (self.pixels) |*pixel| {
-                pixel.* |= 0xff000000;
-            };
-            self.cpu_stale = false;
-        }
-        return self.pixels.len == @as(usize, self.width) * self.height and self.pixels.len > 0;
     }
 
     fn logicalWidth(self: *const Surface) i32 {
@@ -491,7 +462,17 @@ const Surface = struct {
                     self.hold(b);
                     self.signalRelease();
                     self.release = release;
-                    if (acquire) |point| self.useAcquirePoint(point);
+                    if (acquire) |point| {
+                        defer point.timeline.unref();
+                        if (self.acquire_fence >= 0) std.Io.File.close(.{ .handle = self.acquire_fence, .flags = .{ .nonblocking = false } }, self.comp.io);
+                        self.acquire_fence = -1;
+                        const timeline = point.timeline.timeline;
+                        const timeout_ns = 50 * std.time.ns_per_ms;
+                        const exported = if (timeline.waitSubmitted(self.comp.io, point.value, timeout_ns)) timeline.exportPoint(point.value) else null;
+                        if (exported) |fence| {
+                            self.acquire_fence = fence;
+                        } else _ = timeline.waitSignalled(self.comp.io, point.value, timeout_ns);
+                    }
                     self.held_releases.appendSlice(self.comp.allocator, self.pending_releases.items) catch {
                         for (self.pending_releases.items) |callback| callback.sendDone(0);
                     };
@@ -596,7 +577,18 @@ const Surface = struct {
         if (self.acquire_fence >= 0) std.Io.File.close(.{ .handle = self.acquire_fence, .flags = .{ .nonblocking = false } }, self.comp.io);
         if (self.sync) |sync| sync.surface = null;
         comp.allocator.free(self.pixels);
-        comp.dragSurfaceGone(self);
+        if (comp.drag) |*drag| {
+            if (drag.icon == self) drag.icon = null;
+            if (drag.focus == self) {
+                if (drag.offer) |offer| offer.drag = false;
+                drag.focus = null;
+                drag.offer = null;
+            }
+            if (drag.origin == self) {
+                if (drag.source) |source| source.cancel();
+                comp.endDrag();
+            }
+        }
         removeItem(*Surface, &comp.surfaces, self);
         comp.scheduleRepaint();
         comp.allocator.destroy(self);
@@ -1264,7 +1256,19 @@ const Layer = struct {
         const surface = self.surface orelse return;
         if (self.closed) return;
         if (self.preview_target) |target| if (self.comp.desk) |desk| {
-            if (desk.latch(self.comp.allocator, target, &self.previews, &self.preview_serial)) self.comp.scheduleRepaint();
+            var latched = false;
+            {
+                desk.mutex.lockUncancelable(desk.io);
+                defer desk.mutex.unlock(desk.io);
+                const slot = &desk.slots[@backingInt(target)];
+                if (slot.serial != self.preview_serial) {
+                    self.preview_serial = slot.serial;
+                    self.previews.clearRetainingCapacity();
+                    self.previews.appendSlice(self.comp.allocator, slot.previews.items) catch {};
+                    latched = true;
+                }
+            }
+            if (latched) self.comp.scheduleRepaint();
         };
         const cfg = self.pending;
         const horizontal = cfg.anchor & (A.left | A.right) == A.left | A.right;
@@ -1487,15 +1491,6 @@ pub const Output = struct {
         allocator.destroy(self);
     }
 
-    fn releaseTargets(self: *Output) void {
-        if (self.capture_target) |target| target.destroy();
-        self.capture_target = null;
-        if (self.display == null) {
-            if (self.target) |target| target.destroy();
-            self.target = null;
-        }
-    }
-
     fn offscreen(self: *Output, slot: *?*Gpu.Target) ?*Gpu.Target {
         if (slot.*) |target| {
             if (target.width == self.width and target.height == self.height) return target;
@@ -1697,16 +1692,6 @@ pub const Output = struct {
         self.comp.server.loop.arm(self.repaint, if (self.display != null) 1 else 16);
     }
 
-    fn msToRefresh(self: *const Output) u32 {
-        const refresh: i64 = if (self.refresh > 0) self.refresh else 60000;
-        const period = @divTrunc(1_000_000_000, refresh);
-        const display = self.display orelse return @intCast(@divTrunc(period + 999, 1000));
-        const last = @as(i64, display.flip_time[0]) * std.time.us_per_s + display.flip_time[1];
-        const now = std.Io.Clock.awake.now(self.comp.io).toMicroseconds();
-        const until = if (last > 0 and now >= last) period - @mod(now - last, period) else period;
-        return @intCast(@max(1, @divTrunc(until + 999, 1000)));
-    }
-
     fn flush(self: *Output) void {
         if (!self.scheduled) return;
         self.scheduled = false;
@@ -1775,35 +1760,32 @@ pub const Output = struct {
         return if (self.comp.locked) 0xff000000 else self.comp.background;
     }
 
-    fn coverUv(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) Gpu.UvMap {
-        if (src_w == 0 or src_h == 0 or dst_w == 0 or dst_h == 0) return Gpu.UvMap.identity;
-        const sw: f64 = @floatFromInt(src_w);
-        const sh: f64 = @floatFromInt(src_h);
-        const dw: f64 = @floatFromInt(dst_w);
-        const dh: f64 = @floatFromInt(dst_h);
-        if (sw * dh > dw * sh) {
-            const du: f32 = @floatCast((dw * sh) / (sw * dh));
-            return .{ .origin = .{ (1.0 - du) * 0.5, 0 }, .x = .{ du, 0 }, .y = .{ 0, 1 } };
-        }
-        const dv: f32 = @floatCast((sw * dh) / (dw * sh));
-        return .{ .origin = .{ 0, (1.0 - dv) * 0.5 }, .x = .{ 1, 0 }, .y = .{ 0, dv } };
-    }
-
-    fn drawWallpaper(self: *Output, renderer: *Gpu.Renderer) void {
-        if (self.comp.locked) return;
-        const image = self.comp.wallpaper orelse return;
-        const texture = self.comp.wallpaper_texture orelse texture: {
-            const texture = renderer.createTexture() orelse return;
-            renderer.upload(texture, std.mem.bytesAsSlice(u32, image.pixels), image.width, image.height);
-            self.comp.wallpaper_texture = texture;
-            break :texture texture;
-        };
-        const rect: Gpu.Rect = .{ .x = 0, .y = 0, .width = @floatFromInt(self.width), .height = @floatFromInt(self.height) };
-        renderer.drawMapped(texture, rect, coverUv(image.width, image.height, self.width, self.height), null, 1, true);
-    }
-
     fn drawScene(self: *Output, renderer: *Gpu.Renderer) void {
-        self.drawWallpaper(renderer);
+        if (!self.comp.locked) if (self.comp.wallpaper) |image| {
+            if (self.comp.wallpaper_texture == null) if (renderer.createTexture()) |texture| {
+                renderer.upload(texture, std.mem.bytesAsSlice(u32, image.pixels), image.width, image.height);
+                self.comp.wallpaper_texture = texture;
+            };
+            if (self.comp.wallpaper_texture) |texture| {
+                const rect: Gpu.Rect = .{ .x = 0, .y = 0, .width = @floatFromInt(self.width), .height = @floatFromInt(self.height) };
+                // Scale the wallpaper to cover the output, cropping the overflow evenly.
+                var uv: Gpu.UvMap = Gpu.UvMap.identity;
+                if (image.width != 0 and image.height != 0 and self.width != 0 and self.height != 0) {
+                    const sw: f64 = @floatFromInt(image.width);
+                    const sh: f64 = @floatFromInt(image.height);
+                    const dw: f64 = @floatFromInt(self.width);
+                    const dh: f64 = @floatFromInt(self.height);
+                    if (sw * dh > dw * sh) {
+                        const du: f32 = @floatCast((dw * sh) / (sw * dh));
+                        uv = .{ .origin = .{ (1.0 - du) * 0.5, 0 }, .x = .{ du, 0 }, .y = .{ 0, 1 } };
+                    } else {
+                        const dv: f32 = @floatCast((sw * dh) / (dw * sh));
+                        uv = .{ .origin = .{ 0, (1.0 - dv) * 0.5 }, .x = .{ 1, 0 }, .y = .{ 0, dv } };
+                    }
+                }
+                renderer.drawMapped(texture, rect, uv, null, 1, true);
+            }
+        };
         var roots: [256]Root = undefined;
         for (self.comp.stack(&roots)) |root| {
             if (root.surface.layer) |layer| if (layer.previews.items.len > 0 and layer.output == self) layer.drawPreviews(renderer, self.scale);
@@ -1812,29 +1794,23 @@ pub const Output = struct {
         if (self.comp.drag) |drag| if (drag.icon) |icon| if (self.contains(self.comp.seat.pointer_x, self.comp.seat.pointer_y)) {
             icon.draw(renderer, @as(i32, @intFromFloat(@floor(self.comp.seat.pointer_x))) - self.x, @as(i32, @intFromFloat(@floor(self.comp.seat.pointer_y))) - self.y, self.scale);
         };
-        if (self.display != null) if (self.comp.drm) |backend| backend.drawSoftwareCursor(self, renderer);
+        if (self.display != null) if (self.comp.drm) |backend| if (!backend.card.cursor_hardware) {
+            if (backend.software_cursor.len == 0) backend.keepSoftwareCursor();
+            const seat = &backend.comp.seat;
+            if (backend.software_cursor.len > 0 and self.contains(seat.pointer_x, seat.pointer_y)) {
+                const x = (seat.pointer_x - @as(f64, @floatFromInt(self.x))) * self.scale - @as(f64, @floatFromInt(backend.card.cursor_hotspot[0]));
+                const y = (seat.pointer_y - @as(f64, @floatFromInt(self.y))) * self.scale - @as(f64, @floatFromInt(backend.card.cursor_hotspot[1]));
+                const width = backend.card.cursor_size[0];
+                const height = backend.card.cursor_size[1];
+                renderer.drawPixels(backend.software_cursor, width, height, .{ .x = @floor(x), .y = @floor(y), .width = @floatFromInt(width), .height = @floatFromInt(height) });
+            }
+        };
     }
 
     fn readFrame(self: *Output, renderer: *Gpu.Renderer, target: *Gpu.Target) bool {
         const upright = target.offscreen() or self.transform == 0;
         return upright and target.width == self.width and target.height == self.height and
             self.pixels.len == @as(usize, self.width) * self.height and renderer.readFrame(self.width, self.height, self.pixels);
-    }
-
-    fn capturePixels(self: *Output) void {
-        const now = std.Io.Clock.awake.now(self.comp.io).toMicroseconds();
-        const window = 2 * std.time.us_per_s;
-        if (self.last_capture) |last| if (now - last < window) {
-            self.capture_until = now + window;
-        };
-        self.last_capture = now;
-        self.flush();
-        if (self.pixels_valid) return;
-        const renderer = self.comp.renderer orelse return;
-        const target = self.offscreen(if (self.display == null) &self.target else &self.capture_target) orelse return;
-        if (!renderer.begin(target, self.backgroundColor(), null, 0)) return;
-        self.drawScene(renderer);
-        self.pixels_valid = self.readFrame(renderer, target);
     }
 
     fn repaintReady(self: *Output) void {
@@ -2087,24 +2063,19 @@ const Seat = struct {
     held: [256]u32 = @splat(0),
 
     fn init(self: *Seat) !void {
-        self.default_keymap = self.configuredKeymap() orelse keymapFile(self.comp.allocator, self.comp.io, keymap_text) orelse return error.Keymap;
-        self.active_keymap = self.default_keymap;
-    }
-
-    fn configuredKeymap(self: *Seat) ?Keymap {
+        var configured: ?Keymap = null;
         const path: []const u8 = self.comp.environ.get("DESKTOP_KEYMAP") orelse "/etc/xdg/desktop-keymap.xkb";
-        const text = std.Io.Dir.cwd().readFileAlloc(self.comp.io, path, self.comp.allocator, .limited(4 * 1024 * 1024)) catch return null;
-        defer self.comp.allocator.free(text);
-        const keymap = keymapFile(self.comp.allocator, self.comp.io, text) orelse {
-            std.log.warn("compositor: {s} is not a keymap; using the built-in us layout", .{path});
-            return null;
-        };
-        if (keymap.map == null) {
-            keymap.deinit(self.comp.io);
-            std.log.warn("compositor: cannot read the keymap in {s}; using the built-in us layout", .{path});
-            return null;
-        }
-        return keymap;
+        if (std.Io.Dir.cwd().readFileAlloc(self.comp.io, path, self.comp.allocator, .limited(4 * 1024 * 1024))) |text| {
+            defer self.comp.allocator.free(text);
+            if (keymapFile(self.comp.allocator, self.comp.io, text)) |keymap| {
+                if (keymap.map == null) {
+                    keymap.deinit(self.comp.io);
+                    std.log.warn("compositor: cannot read the keymap in {s}; using the built-in us layout", .{path});
+                } else configured = keymap;
+            } else std.log.warn("compositor: {s} is not a keymap; using the built-in us layout", .{path});
+        } else |_| {}
+        self.default_keymap = configured orelse keymapFile(self.comp.allocator, self.comp.io, keymap_text) orelse return error.Keymap;
+        self.active_keymap = self.default_keymap;
     }
 
     fn deinit(self: *Seat) void {
@@ -2370,7 +2341,15 @@ const Seat = struct {
 
     fn moveToAbsolute(self: *Seat, x: f64, y: f64, time: u32) void {
         self.moveTo(x, y, time);
-        self.comp.cornerReleased();
+        const px = self.pointer_x;
+        const py = self.pointer_y;
+        for (self.comp.outputs.items) |output| {
+            const area = output.box();
+            const left: f64 = @floatFromInt(area.x);
+            const top: f64 = @floatFromInt(area.y);
+            const size = self.comp.barrierSize(output);
+            output.pressure.leave(px <= left and py >= top and py <= top + size, py <= top and px >= left and px <= left + size);
+        }
     }
 
     fn button(self: *Seat, time: u32, code: u32, pressed: bool) void {
@@ -2828,16 +2807,6 @@ const CaptureSession = struct {
     width: u32 = 0,
     height: u32 = 0,
 
-    fn constraints(self: *CaptureSession) void {
-        const output = self.output orelse return;
-        self.width = output.width;
-        self.height = output.height;
-        self.resource.sendBufferSize(self.width, self.height);
-        self.resource.sendShmFormat(ws.wl_shm.Format.argb8888);
-        self.resource.sendShmFormat(ws.wl_shm.Format.xrgb8888);
-        self.resource.sendDone();
-    }
-
     fn handle(self: *CaptureSession, _: ws.ext_image_copy_capture_session_v1, request: ws.ext_image_copy_capture_session_v1.Request) void {
         switch (request) {
             .create_frame => |args| {
@@ -2888,7 +2857,19 @@ const CopyFrame = struct {
         const output = session.output orelse return resource.sendFailed(Reason.stopped);
         if (buffer.width != session.width or buffer.height != session.height or buffer.stride < buffer.width * 4 or (buffer.format != ws.wl_shm.Format.argb8888 and buffer.format != ws.wl_shm.Format.xrgb8888))
             return resource.sendFailed(Reason.buffer_constraints);
-        output.capturePixels();
+        const capture_now = std.Io.Clock.awake.now(output.comp.io).toMicroseconds();
+        const window = 2 * std.time.us_per_s;
+        if (output.last_capture) |last| if (capture_now - last < window) {
+            output.capture_until = capture_now + window;
+        };
+        output.last_capture = capture_now;
+        output.flush();
+        if (!output.pixels_valid) if (output.comp.renderer) |renderer| {
+            if (output.offscreen(if (output.display == null) &output.target else &output.capture_target)) |target| if (renderer.begin(target, output.backgroundColor(), null, 0)) {
+                output.drawScene(renderer);
+                output.pixels_valid = output.readFrame(renderer, target);
+            };
+        };
         if (output.pixels.len != @as(usize, buffer.width) * buffer.height) return resource.sendFailed(Reason.buffer_constraints);
         if (!buffer.write(output.pixels, buffer.format == ws.wl_shm.Format.xrgb8888)) return resource.sendFailed(Reason.unknown);
         resource.sendTransform(ws.wl_output.Transform.normal);
@@ -3178,17 +3159,6 @@ pub const Desk = struct {
         if (self.inactivity) |service| service.deskChanged(state);
         if (self.panel) |panel| panel.applyDesk(state);
         return false;
-    }
-
-    fn latch(self: *Desk, allocator: std.mem.Allocator, target: Target, into: *std.ArrayList(Preview), serial: *u64) bool {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        const slot = &self.slots[@backingInt(target)];
-        if (slot.serial == serial.*) return false;
-        serial.* = slot.serial;
-        into.clearRetainingCapacity();
-        into.appendSlice(allocator, slot.previews.items) catch {};
-        return true;
     }
 };
 
@@ -3558,7 +3528,14 @@ const Compositor = struct {
         if (self.renderer) |renderer| {
             if (self.wallpaper_texture) |texture| renderer.release(texture);
             self.wallpaper_texture = null;
-            for (self.outputs.items) |output| output.releaseTargets();
+            for (self.outputs.items) |output| {
+                if (output.capture_target) |target| target.destroy();
+                output.capture_target = null;
+                if (output.display == null) {
+                    if (output.target) |target| target.destroy();
+                    output.target = null;
+                }
+            }
         }
         if (self.drm) |backend| backend.destroy();
         if (self.renderer) |renderer| renderer.deinit();
@@ -3598,7 +3575,16 @@ const Compositor = struct {
                     if (output.scheduled or !output.enabled) continue;
                     output.scheduled = true;
                     output.frame_only = true;
-                    output.comp.server.loop.arm(output.repaint, output.msToRefresh());
+                    const refresh: i64 = if (output.refresh > 0) output.refresh else 60000;
+                    const period = @divTrunc(1_000_000_000, refresh);
+                    var delay: u32 = undefined;
+                    if (output.display) |display| {
+                        const last = @as(i64, display.flip_time[0]) * std.time.us_per_s + display.flip_time[1];
+                        const now = std.Io.Clock.awake.now(output.comp.io).toMicroseconds();
+                        const until = if (last > 0 and now >= last) period - @mod(now - last, period) else period;
+                        delay = @intCast(@max(1, @divTrunc(until + 999, 1000)));
+                    } else delay = @intCast(@divTrunc(period + 999, 1000));
+                    output.comp.server.loop.arm(output.repaint, delay);
                 }
             }
             return;
@@ -4056,18 +4042,6 @@ const Compositor = struct {
         }
         if (toggle) Session.post(self.loop, .openOverviewCorner, .{});
         return .{ next_x, next_y };
-    }
-
-    fn cornerReleased(self: *Compositor) void {
-        const x = self.seat.pointer_x;
-        const y = self.seat.pointer_y;
-        for (self.outputs.items) |output| {
-            const area = output.box();
-            const left: f64 = @floatFromInt(area.x);
-            const top: f64 = @floatFromInt(area.y);
-            const size = self.barrierSize(output);
-            output.pressure.leave(x <= left and y >= top and y <= top + size, y <= top and x >= left and x <= left + size);
-        }
     }
 
     fn barrierSize(self: *Compositor, output: *Output) f64 {
@@ -4641,31 +4615,6 @@ const Compositor = struct {
         self.scheduleRepaint();
     }
 
-    fn dragSurfaceGone(self: *Compositor, surface: *Surface) void {
-        const drag = &(self.drag orelse return);
-        if (drag.icon == surface) drag.icon = null;
-        if (drag.focus == surface) {
-            if (drag.offer) |offer| offer.drag = false;
-            drag.focus = null;
-            drag.offer = null;
-        }
-        if (drag.origin == surface) {
-            if (drag.source) |source| source.cancel();
-            self.endDrag();
-        }
-    }
-
-    fn enableExplicitSync(self: *Compositor, renderer: *Gpu.Renderer, card_fd: i32) void {
-        if (std.mem.indexOf(u8, renderer.name(), "NVIDIA") == null) return;
-        if (!renderer.sync_files or !Syncobj.supported(card_fd)) {
-            std.log.warn("compositor: explicit sync needs sync_file fences and timeline syncobjs", .{});
-            return;
-        }
-        self.sync_device = card_fd;
-        self.expose(ws.wp_linux_drm_syncobj_manager_v1, 1, explicitSyncRequest) catch return;
-        std.log.info("compositor: offering explicit sync", .{});
-    }
-
     fn explicitSyncRequest(self: *Compositor, resource: ws.wp_linux_drm_syncobj_manager_v1, request: ws.wp_linux_drm_syncobj_manager_v1.Request) void {
         const Error = ws.wp_linux_drm_syncobj_manager_v1.Error;
         switch (request) {
@@ -4878,7 +4827,12 @@ const Compositor = struct {
                 const o = output orelse return args.session.sendStopped();
                 if (!o.enabled) return session.stop();
                 self.output_sessions.append(self.allocator, session) catch return session.stop();
-                session.constraints();
+                session.width = o.width;
+                session.height = o.height;
+                session.resource.sendBufferSize(session.width, session.height);
+                session.resource.sendShmFormat(ws.wl_shm.Format.argb8888);
+                session.resource.sendShmFormat(ws.wl_shm.Format.xrgb8888);
+                session.resource.sendDone();
             },
             .create_pointer_cursor_session => |args| args.session.setHandler(Compositor, self, null, null),
             .destroy => {},
@@ -5211,7 +5165,16 @@ pub const Drm = struct {
         comp.enableDmabuf(renderer, self.card_device.major, self.card_device.minor) catch |err| {
             std.log.warn("compositor: GPU buffers are not shared ({s}); GL clients copy through memory", .{@errorName(err)});
         };
-        if (comp.dmabuf_formats.len > 0) comp.enableExplicitSync(renderer, self.card.fd);
+        if (comp.dmabuf_formats.len > 0 and std.mem.indexOf(u8, renderer.name(), "NVIDIA") != null) {
+            if (!renderer.sync_files or !Syncobj.supported(self.card.fd)) {
+                std.log.warn("compositor: explicit sync needs sync_file fences and timeline syncobjs", .{});
+            } else {
+                comp.sync_device = self.card.fd;
+                if (comp.expose(ws.wp_linux_drm_syncobj_manager_v1, 1, Compositor.explicitSyncRequest)) {
+                    std.log.info("compositor: offering explicit sync", .{});
+                } else |_| {}
+            }
+        }
         errdefer {
             for (self.sources.items) |source| _ = comp.server.loop.remove(source);
             self.sources.deinit(allocator);
@@ -5428,7 +5391,23 @@ pub const Drm = struct {
         switch (seat.cursor_mode) {
             .hidden => self.card.setCursor(null, 0, .{ 0, 0 }),
             .surface => if (seat.cursor) |surface| {
-                if (!surface.mapped() or !surface.cpuReady()) {
+                // Read GPU-held cursor buffers back into pixels.
+                var ready = surface.mapped();
+                if (ready and surface.held != null and surface.cpu_stale) {
+                    ready = false;
+                    if (surface.comp.renderer) |renderer| if (surface.ensurePixels(@as(usize, surface.width) * surface.height)) {
+                        surface.syncTexture(renderer);
+                        if (surface.texture) |texture| if (renderer.readTexture(texture, surface.width, surface.height, surface.pixels)) {
+                            if (surface.opaque_format) for (surface.pixels) |*pixel| {
+                                pixel.* |= 0xff000000;
+                            };
+                            surface.cpu_stale = false;
+                            ready = true;
+                        };
+                    };
+                }
+                ready = ready and surface.pixels.len == @as(usize, surface.width) * surface.height and surface.pixels.len > 0;
+                if (!ready) {
                     self.card.setCursor(null, 0, .{ 0, 0 });
                 } else {
                     const scale = @max(1, surface.scale);
@@ -5478,19 +5457,6 @@ pub const Drm = struct {
             const line: [*]const u32 = @ptrCast(@alignCast(memory + row * cursor.pitch));
             @memcpy(self.software_cursor[row * width ..][0..width], line[0..width]);
         }
-    }
-
-    fn drawSoftwareCursor(self: *Drm, output: *Output, renderer: *Gpu.Renderer) void {
-        if (self.card.cursor_hardware) return;
-        if (self.software_cursor.len == 0) self.keepSoftwareCursor();
-        if (self.software_cursor.len == 0) return;
-        const seat = &self.comp.seat;
-        if (!output.contains(seat.pointer_x, seat.pointer_y)) return;
-        const x = (seat.pointer_x - @as(f64, @floatFromInt(output.x))) * output.scale - @as(f64, @floatFromInt(self.card.cursor_hotspot[0]));
-        const y = (seat.pointer_y - @as(f64, @floatFromInt(output.y))) * output.scale - @as(f64, @floatFromInt(self.card.cursor_hotspot[1]));
-        const width = self.card.cursor_size[0];
-        const height = self.card.cursor_size[1];
-        renderer.drawPixels(self.software_cursor, width, height, .{ .x = @floor(x), .y = @floor(y), .width = @floatFromInt(width), .height = @floatFromInt(height) });
     }
 
     fn moveCursor(self: *Drm) void {
@@ -5598,7 +5564,14 @@ pub const Drm = struct {
         const seat = &self.comp.seat;
         switch (event) {
             .key => |k| {
-                if (k.pressed and self.switchVt(k.code)) return;
+                if (k.pressed) if (seat.default_keymap.map) |map| {
+                    const sym = keyState(map, seat.modifiers).keysym(k.code + 8);
+                    if (sym >= keysyms.XF86Switch_VT_1 and sym <= keysyms.XF86Switch_VT_12) {
+                        if (k.code < seat.consumed.len) seat.consumed[k.code] = true;
+                        self.session.switchTo(sym - keysyms.XF86Switch_VT_1 + 1);
+                        return;
+                    }
+                };
                 seat.key(seat.default_keymap, k.time, k.code, @intFromBool(k.pressed));
             },
             .motion => |m| {
@@ -5640,16 +5613,6 @@ pub const Drm = struct {
         if (leds == self.leds) return;
         self.leds = leds;
         if (self.input) |input| input.updateLeds(leds);
-    }
-
-    fn switchVt(self: *Drm, code: u32) bool {
-        const seat = &self.comp.seat;
-        const map = seat.default_keymap.map orelse return false;
-        const sym = keyState(map, seat.modifiers).keysym(code + 8);
-        if (sym < keysyms.XF86Switch_VT_1 or sym > keysyms.XF86Switch_VT_12) return false;
-        if (code < seat.consumed.len) seat.consumed[code] = true;
-        self.session.switchTo(sym - keysyms.XF86Switch_VT_1 + 1);
-        return true;
     }
 
     fn destroy(self: *Drm) void {

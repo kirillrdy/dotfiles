@@ -654,17 +654,6 @@ pub const Builder = struct {
         self.x0 = @min(self.x0, x);
         self.x1 = @max(self.x1, x + len);
     }
-    fn repeatRow(self: *Builder, count: usize) !void {
-        const rows = self.rows.items;
-        const start = rows[rows.len - 2];
-        const end = rows[rows.len - 1];
-        try self.runs.ensureUnusedCapacity(self.allocator, (end - start) * count);
-        try self.rows.ensureUnusedCapacity(self.allocator, count);
-        for (0..count) |_| {
-            self.runs.appendSliceAssumeCapacity(self.runs.items[start..end]);
-            try self.rows.append(self.allocator, @intCast(self.runs.items.len));
-        }
-    }
     pub fn finish(self: *Builder) !Spans {
         if (self.runs.items.len == 0) {
             self.deinit();
@@ -860,7 +849,15 @@ fn rasterizeSpans(allocator: std.mem.Allocator, flat: Flat, rule: FillRule, widt
         if (next < edges.items.len) last = @min(last, @floor(edges.items[next].y0));
         if (vertical and last - 1 > y) {
             const repeat: usize = @intFromFloat(last - 1 - y);
-            try builder.repeatRow(repeat);
+            const rows = builder.rows.items;
+            const start = rows[rows.len - 2];
+            const end = rows[rows.len - 1];
+            try builder.runs.ensureUnusedCapacity(builder.allocator, (end - start) * repeat);
+            try builder.rows.ensureUnusedCapacity(builder.allocator, repeat);
+            for (0..repeat) |_| {
+                builder.runs.appendSliceAssumeCapacity(builder.runs.items[start..end]);
+                try builder.rows.append(builder.allocator, @intCast(builder.runs.items.len));
+            }
             row_y += repeat;
         }
     }
@@ -1004,7 +1001,19 @@ pub fn fillPath(allocator: std.mem.Allocator, target: Target, path: Path, t: Tra
 }
 
 pub fn strokePath(allocator: std.mem.Allocator, target: Target, path: Path, t: Transform, stroke: Stroke, paint: Paint, opacity: f32) !void {
-    const spans = try strokeSpans(allocator, path, t, stroke, target.width, target.height, default_tolerance);
+    var spans: Spans = undefined;
+    {
+        const factor = @max(t.scaleFactor(), 1e-6);
+        const tolerance = default_tolerance / factor;
+        var user: Flat = .{};
+        defer user.deinit(allocator);
+        try flatten(allocator, path, .identity, tolerance, &user);
+        var outline: Flat = .{};
+        defer outline.deinit(allocator);
+        try strokeOutline(allocator, user, stroke, tolerance, &outline);
+        outline.transform(t);
+        spans = try rasterizeSpans(allocator, outline, .nonzero, target.width, target.height);
+    }
     defer spans.deinit(allocator);
     fillRuns(target, spans, paint, opacity);
 }
@@ -1043,19 +1052,6 @@ fn fillSpans(allocator: std.mem.Allocator, path: Path, t: Transform, rule: FillR
     defer flat.deinit(allocator);
     try flatten(allocator, path, t, tolerance, &flat);
     return rasterizeSpans(allocator, flat, rule, width, height);
-}
-
-fn strokeSpans(allocator: std.mem.Allocator, path: Path, t: Transform, stroke: Stroke, width: u32, height: u32, device_tolerance: f64) !Spans {
-    const factor = @max(t.scaleFactor(), 1e-6);
-    const tolerance = device_tolerance / factor;
-    var user: Flat = .{};
-    defer user.deinit(allocator);
-    try flatten(allocator, path, .identity, tolerance, &user);
-    var outline: Flat = .{};
-    defer outline.deinit(allocator);
-    try strokeOutline(allocator, user, stroke, tolerance, &outline);
-    outline.transform(t);
-    return rasterizeSpans(allocator, outline, .nonzero, width, height);
 }
 
 pub fn composite(target: Target, layer: Target, opacity: f32, mask: ?[]const f32) void {

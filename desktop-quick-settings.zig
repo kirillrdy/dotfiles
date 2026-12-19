@@ -271,16 +271,6 @@ pub const Controls = struct {
         const local = self.popup.point(x, y);
         self.pointerButton(pressed, local.x, local.y);
     }
-    pub fn pointerMotion(self: *Controls, x: f64, y: f64) void {
-        if (self.dead) return;
-        const previous = self.view.hover;
-        self.view.hover = self.view.hit(x, y);
-        if (native.View.slider(self.view.pressed)) {
-            self.setSlider(self.view.pressed, self.view.sliderValue(self.view.pressed, x));
-        } else if (previous != self.view.hover) {
-            self.redraw();
-        }
-    }
     fn motion(self: *Controls, _: *wire.Surface, x: f64, y: f64) void {
         if (!self.popup.active()) return;
         const previous_hover = self.view.hover;
@@ -288,7 +278,15 @@ pub const Controls = struct {
         self.tooltip.hide(self.loop);
         const local = self.popup.point(x, y);
         if (self.popup.contains(x, y) or native.View.slider(self.view.pressed)) {
-            self.pointerMotion(local.x, local.y);
+            if (!self.dead) {
+                const previous = self.view.hover;
+                self.view.hover = self.view.hit(local.x, local.y);
+                if (native.View.slider(self.view.pressed)) {
+                    self.setSlider(self.view.pressed, self.view.sliderValue(self.view.pressed, local.x));
+                } else if (previous != self.view.hover) {
+                    self.redraw();
+                }
+            }
         } else if (self.view.hover != .none) {
             self.view.hover = .none;
             self.redraw();
@@ -451,7 +449,13 @@ pub const Controls = struct {
     pub fn refresh(self: *Controls) void {
         if (self.dead) return;
         self.syncPreferences();
-        self.refreshBrightness();
+        if (backlight.read(self.io)) |device| {
+            if (self.brightness_timer == 0 and self.view.pressed != .brightness) self.view.model.brightness = device.percent();
+            if (self.view.model.brightness == null) self.view.model.brightness = device.percent();
+        } else |err| {
+            if (err == error.NoBacklight or err == error.BacklightUnavailable) self.view.model.brightness = null else self.setMessage("Brightness unavailable");
+        }
+        self.redraw();
         if (self.devices.network_service) |service| self.renderNetwork(&service.state);
     }
 
@@ -470,16 +474,6 @@ pub const Controls = struct {
                 self.setMessage("Brightness change failed");
                 if (backlight.read(self.io)) |device| self.view.model.brightness = device.percent() else |_| {}
             }
-        }
-        self.redraw();
-    }
-    fn refreshBrightness(self: *Controls) void {
-        if (self.dead) return;
-        if (backlight.read(self.io)) |device| {
-            if (self.brightness_timer == 0 and self.view.pressed != .brightness) self.view.model.brightness = device.percent();
-            if (self.view.model.brightness == null) self.view.model.brightness = device.percent();
-        } else |err| {
-            if (err == error.NoBacklight or err == error.BacklightUnavailable) self.view.model.brightness = null else self.setMessage("Brightness unavailable");
         }
         self.redraw();
     }
@@ -638,14 +632,6 @@ pub const Controls = struct {
         return false;
     }
     const end_session_timeout = 60;
-    fn endSessionTitle(action: session.Action) []const u8 {
-        return switch (action) {
-            .reboot => "Restart",
-            .poweroff => "Power Off",
-            .logout => "Log Out",
-            .@"suspend" => "Suspend",
-        };
-    }
     fn endSessionDescription(buffer: []u8, action: session.Action, seconds: u32) []const u8 {
         const unit = if (seconds == 1) "second" else "seconds";
         return (switch (action) {
@@ -663,7 +649,12 @@ pub const Controls = struct {
         }
         self.hide();
         var buffer: [96]u8 = undefined;
-        const title = endSessionTitle(action);
+        const title: []const u8 = switch (action) {
+            .reboot => "Restart",
+            .poweroff => "Power Off",
+            .logout => "Log Out",
+            .@"suspend" => "Suspend",
+        };
         const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.view.resources, .confirm, endSessionDescription(&buffer, action, end_session_timeout), .{
             .title = title,
             .role = "desktop-session-confirm",

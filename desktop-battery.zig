@@ -358,7 +358,16 @@ pub const Service = struct {
         self.refresh();
         var next_poll: std.Io.Clock.Timestamp = .fromNow(io, .{ .raw = .fromMilliseconds(poll_ms), .clock = .awake });
         while (true) {
-            if (connect and socket == null) socket = openEvents(io);
+            if (connect and socket == null) {
+                const fd_rc = linux.socket(linux.AF.NETLINK, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, linux.NETLINK.KOBJECT_UEVENT);
+                if (linux.errno(fd_rc) == .SUCCESS) {
+                    const fd: linux.fd_t = @intCast(fd_rc);
+                    var address = linux.sockaddr.nl{ .pid = 0, .groups = 1 };
+                    if (linux.bind(fd, @ptrCast(&address), @sizeOf(@TypeOf(address))) != 0) {
+                        std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
+                    } else socket = fd;
+                }
+            }
             connect = false;
             const ready = if (socket) |fd| ready: {
                 var message = [_]std.Io.net.IncomingMessage{.init};
@@ -408,18 +417,6 @@ pub const Service = struct {
     fn closeEvents(io: std.Io, socket: *?linux.fd_t) void {
         if (socket.*) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         socket.* = null;
-    }
-
-    fn openEvents(io: std.Io) ?linux.fd_t {
-        const fd_rc = linux.socket(linux.AF.NETLINK, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, linux.NETLINK.KOBJECT_UEVENT);
-        if (linux.errno(fd_rc) != .SUCCESS) return null;
-        const fd: linux.fd_t = @intCast(fd_rc);
-        var address = linux.sockaddr.nl{ .pid = 0, .groups = 1 };
-        if (linux.bind(fd, @ptrCast(&address), @sizeOf(@TypeOf(address))) != 0) {
-            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
-            return null;
-        }
-        return fd;
     }
 
     const Drained = enum { none, power, lost, closed };

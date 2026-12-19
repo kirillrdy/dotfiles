@@ -217,12 +217,49 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
             const filter = raw[offset];
             const line = raw[offset + 1 ..][0..row_bytes];
             offset += 1 + row_bytes;
-            try unfilter(filter, line, previous, bpp);
+            for (line, 0..) |*value, i| {
+                const left: u8 = if (i >= bpp) line[i - bpp] else 0;
+                const up: u8 = if (previous.len > 0) previous[i] else 0;
+                const corner: u8 = if (previous.len > 0 and i >= bpp) previous[i - bpp] else 0;
+                switch (filter) {
+                    0 => {},
+                    1 => value.* +%= left,
+                    2 => value.* +%= up,
+                    3 => value.* +%= @intCast((@as(u16, left) + up) / 2),
+                    4 => {
+                        const p = @as(i16, left) + up - corner;
+                        const pa = @abs(p - left);
+                        const pb = @abs(p - up);
+                        const pc = @abs(p - corner);
+                        value.* +%= if (pa <= pb and pa <= pc) left else if (pb <= pc) up else corner;
+                    },
+                    else => return error.InvalidImage,
+                }
+            }
             previous = line;
             const y = pass.y + row * pass.dy;
             if (pass.dx == 1 and h.depth == 8 and (h.color == 6 or (h.color == 2 and key == null))) {
                 const out = output[y * h.width ..][0..pw];
-                if (h.color == 6) rgbaRow(out, line) else rgbRow(out, line);
+                if (h.color == 6) {
+                    @setRuntimeSafety(false);
+                    for (out, 0..) |*pixel, i| {
+                        const p = line[i * 4 ..][0..4];
+                        const alpha: u32 = p[3];
+                        if (alpha == 255) {
+                            pixel.* = 0xff000000 | (@as(u32, p[0]) << 16) | (@as(u32, p[1]) << 8) | p[2];
+                        } else if (alpha == 0) {
+                            pixel.* = 0;
+                        } else {
+                            pixel.* = premultiplyRgba(p[0], p[1], p[2], alpha);
+                        }
+                    }
+                } else {
+                    @setRuntimeSafety(false);
+                    for (out, 0..) |*pixel, i| {
+                        const p = line[i * 3 ..][0..3];
+                        pixel.* = 0xff000000 | (@as(u32, p[0]) << 16) | (@as(u32, p[1]) << 8) | p[2];
+                    }
+                }
                 continue;
             }
             for (0..pw) |column| {
@@ -232,32 +269,6 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
         }
     }
     return .{ .pixels = pixels, .width = h.width, .height = h.height, .stride = @as(usize, h.width) * 4 };
-}
-
-fn paeth(a: u8, b: u8, c: u8) u8 {
-    const p = @as(i16, a) + b - c;
-    const pa = @abs(p - a);
-    const pb = @abs(p - b);
-    const pc = @abs(p - c);
-    if (pa <= pb and pa <= pc) return a;
-    if (pb <= pc) return b;
-    return c;
-}
-
-fn unfilter(filter: u8, line: []u8, previous: []const u8, bpp: usize) !void {
-    for (line, 0..) |*value, i| {
-        const left: u8 = if (i >= bpp) line[i - bpp] else 0;
-        const up: u8 = if (previous.len > 0) previous[i] else 0;
-        const corner: u8 = if (previous.len > 0 and i >= bpp) previous[i - bpp] else 0;
-        value.* +%= switch (filter) {
-            0 => 0,
-            1 => left,
-            2 => up,
-            3 => @intCast((@as(u16, left) + up) / 2),
-            4 => paeth(left, up, corner),
-            else => return error.InvalidImage,
-        };
-    }
 }
 
 fn sample(h: Header, line: []const u8, index: usize) u16 {
@@ -359,27 +370,4 @@ test "PNG decoding handles palettes, low bit depths, transparency keys and inter
     try std.testing.expectEqualSlices(u32, &.{ 0xffff0000, 0, 0xffff0000, 0 }, std.mem.bytesAsSlice(u32, decoded.pixels));
     try std.testing.expectError(error.InvalidImage, decode(allocator, file.written()[0..40]));
     try std.testing.expectError(error.InvalidImage, decode(allocator, "not a png"));
-}
-
-fn rgbaRow(out: []u32, line: []const u8) void {
-    @setRuntimeSafety(false);
-    for (out, 0..) |*pixel, i| {
-        const p = line[i * 4 ..][0..4];
-        const alpha: u32 = p[3];
-        if (alpha == 255) {
-            pixel.* = 0xff000000 | (@as(u32, p[0]) << 16) | (@as(u32, p[1]) << 8) | p[2];
-        } else if (alpha == 0) {
-            pixel.* = 0;
-        } else {
-            pixel.* = premultiplyRgba(p[0], p[1], p[2], alpha);
-        }
-    }
-}
-
-fn rgbRow(out: []u32, line: []const u8) void {
-    @setRuntimeSafety(false);
-    for (out, 0..) |*pixel, i| {
-        const p = line[i * 3 ..][0..3];
-        pixel.* = 0xff000000 | (@as(u32, p[0]) << 16) | (@as(u32, p[1]) << 8) | p[2];
-    }
 }

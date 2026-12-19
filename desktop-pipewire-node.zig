@@ -393,7 +393,20 @@ pub const Node = struct {
                 const port = try self.findPort(try body.uint(), try body.uint());
                 const id = try body.id();
                 _ = try body.int();
-                if (id == spa.SPA_PARAM_Format) try self.setFormat(port, try body.object());
+                if (id == spa.SPA_PARAM_Format) {
+                    const format = try body.object();
+                    clearBuffers(port);
+                    const arena = self.arena.allocator();
+                    port.format = null;
+                    port.buffers_param = null;
+                    if (format) |value| {
+                        const index: u32 = @intCast(port - self.ports.ptr);
+                        const buffers = self.handler.format(self.handler.context, index, value, &self.scratch) orelse return error.FormatRejected;
+                        port.format = try arena.dupe(u8, value);
+                        port.buffers_param = try arena.dupe(u8, buffers);
+                    }
+                    try self.updatePort(port);
+                }
             },
             spa.PW_CLIENT_NODE_EVENT_PORT_USE_BUFFERS => {
                 const port = try self.findPort(try body.uint(), try body.uint());
@@ -457,20 +470,6 @@ pub const Node = struct {
         for (port.mixes.items) |*entry| if (entry.id == id) return entry;
         try port.mixes.append(self.allocator, .{ .id = id });
         return &port.mixes.items[port.mixes.items.len - 1];
-    }
-
-    fn setFormat(self: *Node, port: *Port, format: ?[]const u8) !void {
-        clearBuffers(port);
-        const arena = self.arena.allocator();
-        port.format = null;
-        port.buffers_param = null;
-        if (format) |value| {
-            const index: u32 = @intCast(port - self.ports.ptr);
-            const buffers = self.handler.format(self.handler.context, index, value, &self.scratch) orelse return error.FormatRejected;
-            port.format = try arena.dupe(u8, value);
-            port.buffers_param = try arena.dupe(u8, buffers);
-        }
-        try self.updatePort(port);
     }
 
     fn useBuffers(self: *Node, port: *Port, body: *wire.Reader) !void {

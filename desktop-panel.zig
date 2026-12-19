@@ -150,22 +150,6 @@ pub const Panel = struct {
         self.tooltip_owned = false;
     }
 
-    fn tooltipFor(self: *const Panel, index: usize, x: f64, y: f64) []const u8 {
-        if (self.usageVisible()) return "";
-        const slot = self.slots.items[index];
-        const m = slot.module;
-        const local_x = x - slot.x;
-        if (m.monitors) {
-            const gi: usize = @intFromFloat(@max(0, local_x - 18) / 118);
-            if (gi < 3) return m.view.graphs[gi].tooltip.value;
-        } else if (!m.view.usage) {
-            if (m.view.hit(local_x, y)) |item_idx| {
-                if (m.view.items[item_idx].tooltip.value.len != 0) return m.view.items[item_idx].tooltip.value;
-            }
-        }
-        return m.tooltip orelse "";
-    }
-
     fn onTooltipTimer(self: *Panel) void {
         self.showTooltip() catch {};
     }
@@ -218,7 +202,20 @@ pub const Panel = struct {
             self.surface.redraw();
         }
         if (hit) |idx| {
-            const text = self.tooltipFor(idx, x, y);
+            const slot = self.slots.items[idx];
+            const m = slot.module;
+            const local_x = x - slot.x;
+            var text: []const u8 = m.tooltip orelse "";
+            if (self.usageVisible()) {
+                text = "";
+            } else if (m.monitors) {
+                const gi: usize = @intFromFloat(@max(0, local_x - 18) / 118);
+                if (gi < 3) text = m.view.graphs[gi].tooltip.value;
+            } else if (!m.view.usage) {
+                if (m.view.hit(local_x, y)) |item_idx| {
+                    if (m.view.items[item_idx].tooltip.value.len != 0) text = m.view.items[item_idx].tooltip.value;
+                }
+            }
             if (text.len == 0) {
                 self.hideTooltip();
             } else if (!std.mem.eql(u8, self.tooltip_text, text)) {
@@ -273,7 +270,14 @@ pub const Panel = struct {
             }
             return;
         }
-        if (m.view.usage) return self.toggleUsage(m, global_x, global_y) catch |err| std.log.err("usage popup: {s}", .{@errorName(err)});
+        if (m.view.usage) {
+            if (self.usageVisible()) {
+                for (self.slots.items) |other| if (other.module.usage_menu) |menu| menu.hide();
+            } else {
+                self.hideTooltip();
+                m.usage_menu.?.show(global_x, global_y) catch |err| std.log.err("usage popup: {s}", .{@errorName(err)});
+            }
+        }
     }
 
     fn usageVisible(self: *const Panel) bool {
@@ -281,14 +285,6 @@ pub const Panel = struct {
             if (menu.popup.visible) return true;
         };
         return false;
-    }
-    fn toggleUsage(self: *Panel, m: *widgets.Module, global_x: i32, global_y: i32) !void {
-        if (self.usageVisible()) {
-            for (self.slots.items) |slot| if (slot.module.usage_menu) |menu| menu.hide();
-            return;
-        }
-        self.hideTooltip();
-        try m.usage_menu.?.show(global_x, global_y);
     }
 
     fn applyOverview(self: *Panel, active: bool, workspace_count: u8, workspace_active: u8) void {

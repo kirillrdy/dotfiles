@@ -2,7 +2,6 @@
 const std = @import("std");
 const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
-pub const SoundControl = @import("desktop-sound-view.zig").Control;
 pub const Sound = struct {
     //! Native Wayland sound settings with asynchronous PipeWire controls.
     const audio = @import("desktop-audio.zig");
@@ -27,13 +26,6 @@ pub const Sound = struct {
         self.* = .{ .allocator = allocator, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .settings = settings, .service = shared };
         self.refresh() catch self.renderFailure();
         return self;
-    }
-    pub fn deactivate(self: *Sound) void {
-        self.tooltip.hide(self.window.loop);
-        self.flushVolumes();
-        self.view.focus = null;
-        self.view.hover = null;
-        self.view.pressed = null;
     }
     pub fn destroy(self: *Sound) void {
         std.debug.assert(self.closed and self.operations == 0);
@@ -102,7 +94,10 @@ pub const Sound = struct {
     pub fn activate(self: *Sound, target: sound_view.Target) void {
         if (self.closed or !self.view.active(target)) return;
         switch (target.control) {
-            .wifi_nav, .network_nav, .sound_nav, .power_nav => self.settings.navigateSound(target.control),
+            .wifi_nav => self.settings.showPage(.wifi),
+            .network_nav => self.settings.showPage(.network),
+            .sound_nav => {},
+            .power_nav => self.settings.showPage(.power),
             .close => self.close(),
             .mute => self.apply(self.view.rows[target.row].target, .toggle),
             .volume => {},
@@ -347,7 +342,14 @@ pub const Settings = struct {
     pub fn selectMode(self: *Settings, mode: Mode) void {
         if (self.closed) return;
         if (mode == .power) return self.showPage(.power);
-        if (self.mode == .sound) self.sound.?.deactivate();
+        if (self.mode == .sound) {
+            const sound = self.sound.?;
+            sound.tooltip.hide(sound.window.loop);
+            sound.flushVolumes();
+            sound.view.focus = null;
+            sound.view.hover = null;
+            sound.view.pressed = null;
+        }
         self.ui.focus = null;
         self.ui.hover = null;
         self.ui.pressed = null;
@@ -362,15 +364,6 @@ pub const Settings = struct {
             self.ui.painter = &paintNetwork;
         }
         self.ui.relayout();
-    }
-    pub fn navigateSound(self: *Settings, control: SoundControl) void {
-        switch (control) {
-            .wifi_nav => self.showPage(.wifi),
-            .network_nav => self.showPage(.network),
-            .sound_nav => {},
-            .power_nav => self.showPage(.power),
-            else => unreachable,
-        }
     }
     fn button(form: *native.Form, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         const self = active(form) orelse return;

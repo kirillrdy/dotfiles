@@ -61,9 +61,26 @@ pub const App = struct {
         defer freeStrings(gpa, languages);
         self.id = try gpa.dupe(u8, id);
         self.name = try gpa.dupe(u8, file.localeString(group, "Name", languages) orelse "Unnamed");
-        if (file.string(group, "Icon")) |value| self.icon = try gpa.dupe(u8, iconName(value));
+        if (file.string(group, "Icon")) |value| {
+            const icon = if (std.fs.path.isAbsolute(value)) value else for ([_][]const u8{ ".png", ".xpm", ".svg", ".svgz" }) |suffix| {
+                if (std.mem.endsWith(u8, value, suffix)) break value[0 .. value.len - suffix.len];
+            } else value;
+            self.icon = try gpa.dupe(u8, icon);
+        }
         self.terminal = file.boolean(group, "Terminal");
-        self.mime_types = try dupeList(gpa, file.list(group, "MimeType"));
+        {
+            var list: std.ArrayList([]const u8) = .empty;
+            defer {
+                for (list.items) |item| gpa.free(item);
+                list.deinit(gpa);
+            }
+            var items = file.list(group, "MimeType");
+            while (items.next()) |item| {
+                try list.ensureUnusedCapacity(gpa, 1);
+                list.appendAssumeCapacity(try gpa.dupe(u8, item));
+            }
+            self.mime_types = try list.toOwnedSlice(gpa);
+        }
         return self;
     }
 
@@ -120,38 +137,25 @@ pub const App = struct {
     }
 
     pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, uri: ?[]const u8) !void {
-        const args = try self.launchArgsFor(gpa, uri);
+        var args = try self.argvFor(gpa, uri);
         defer freeArgv(gpa, args);
+        if (self.terminal) {
+            const wrapped = try gpa.alloc([]u8, args.len + 2);
+            errdefer gpa.free(wrapped);
+            wrapped[0] = try gpa.dupe(u8, "ghostty");
+            errdefer gpa.free(wrapped[0]);
+            wrapped[1] = try gpa.dupe(u8, "-e");
+            @memcpy(wrapped[2..], args);
+            gpa.free(args);
+            args = wrapped;
+        }
         try spawnDetached(io, environ, loop, args);
-    }
-
-    /// Free the result with `freeArgv`.
-    fn launchArgsFor(self: *const App, allocator: std.mem.Allocator, uri: ?[]const u8) ![][]u8 {
-        const args = try self.argvFor(allocator, uri);
-        if (!self.terminal) return args;
-        errdefer freeArgv(allocator, args);
-        const wrapped = try allocator.alloc([]u8, args.len + 2);
-        errdefer allocator.free(wrapped);
-        wrapped[0] = try allocator.dupe(u8, "ghostty");
-        errdefer allocator.free(wrapped[0]);
-        wrapped[1] = try allocator.dupe(u8, "-e");
-        @memcpy(wrapped[2..], args);
-        allocator.free(args);
-        return wrapped;
     }
 };
 
 pub fn freeArgv(allocator: std.mem.Allocator, argv: []const []u8) void {
     for (argv) |word| allocator.free(word);
     allocator.free(argv);
-}
-
-fn iconName(value: []const u8) []const u8 {
-    if (std.fs.path.isAbsolute(value)) return value;
-    for ([_][]const u8{ ".png", ".xpm", ".svg", ".svgz" }) |suffix| if (std.mem.endsWith(u8, value, suffix)) {
-        return value[0 .. value.len - suffix.len];
-    };
-    return value;
 }
 
 fn languageNames(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator) ![]const []const u8 {
@@ -289,21 +293,6 @@ fn applicationDirectories(environ: *const std.process.Environ.Map, allocator: st
     return directories.toOwnedSlice(allocator);
 }
 
-/// Free the result with `freeStrings`.
-fn dupeList(allocator: std.mem.Allocator, items: std.mem.TokenIterator(u8, .scalar)) ![]const []const u8 {
-    var list: std.ArrayList([]const u8) = .empty;
-    defer {
-        for (list.items) |item| allocator.free(item);
-        list.deinit(allocator);
-    }
-    var rest = items;
-    while (rest.next()) |item| {
-        try list.ensureUnusedCapacity(allocator, 1);
-        list.appendAssumeCapacity(try allocator.dupe(u8, item));
-    }
-    return list.toOwnedSlice(allocator);
-}
-
 fn freeStrings(allocator: std.mem.Allocator, strings: []const []const u8) void {
     for (strings) |string| allocator.free(string);
     allocator.free(strings);
@@ -431,14 +420,6 @@ fn associated(file: *const KeyFile, group: []const u8, mime: []const u8, db: ?*c
     return std.mem.tokenizeScalar(u8, "", ';');
 }
 
-fn declares(app: *const App, mime: []const u8, db: ?*const @import("desktop-mime.zig").Database) bool {
-    for (app.mime_types) |value| {
-        const declared = if (db) |database| database.unalias(value) else value;
-        if (std.mem.eql(u8, declared, mime)) return true;
-    }
-    return false;
-}
-
 fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8) ?*App {
     const apps = allFor(gpa, resources, content_type) catch return null;
     defer gpa.free(apps);
@@ -491,7 +472,11 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
             }
         }
         for (apps) |app| {
-            if (!declares(app, mime, db)) continue;
+            const declared = for (app.mime_types) |value| {
+                const unaliased = if (db) |database| database.unalias(value) else value;
+                if (std.mem.eql(u8, unaliased, mime)) break true;
+            } else false;
+            if (!declared) continue;
             if (!blocklist.has(app.id) and !results.has(app.id)) try results.add(gpa, app.id);
         }
     }

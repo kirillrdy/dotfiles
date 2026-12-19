@@ -463,17 +463,6 @@ pub const Service = struct {
         if (!self.closing) self.rebuild();
     }
 
-    fn isIwdInterface(self: *const Service, iface_name: []const u8) bool {
-        const mgr = self.iwd orelse return false;
-        if (mgr.owner == null) return false;
-        for (mgr.objects.items) |obj| {
-            if (obj.interface(iwd_device_iface)) |dev| {
-                if (std.mem.eql(u8, textSlice(dev, "Name"), iface_name)) return true;
-            }
-        }
-        return false;
-    }
-
     fn rebuild(self: *Service) void {
         const allocator = self.allocator;
         self.state.clear(allocator);
@@ -536,10 +525,14 @@ pub const Service = struct {
         }
 
         for (self.links.items) |link| {
+            const is_wifi = if (self.iwd) |mgr| mgr.owner != null and for (mgr.objects.items) |obj| {
+                const dev = obj.interface(iwd_device_iface) orelse continue;
+                if (std.mem.eql(u8, textSlice(dev, "Name"), link.interface)) break true;
+            } else false else false;
             self.state.devices.append(allocator, .{
                 .path = z(allocator, link.path),
                 .interface = z(allocator, link.interface),
-                .is_wifi = self.isIwdInterface(link.interface),
+                .is_wifi = is_wifi,
                 .operational_state = z(allocator, link.operational_state),
                 .connected = link.connected,
             }) catch @panic("out of memory");

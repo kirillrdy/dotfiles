@@ -510,15 +510,6 @@ pub fn put(buffer: *[max_message]u8, len: *usize, value: u32) Error!void {
     len.* += 4;
 }
 
-fn putArray(buffer: *[max_message]u8, len: *usize, value: []const u8) Error!void {
-    const padded = std.mem.alignForward(usize, value.len, 4);
-    if (len.* + 4 + padded > buffer.len) return error.Protocol;
-    try put(buffer, len, @intCast(value.len));
-    @memset(buffer[len.*..][0..padded], 0);
-    @memcpy(buffer[len.*..][0..value.len], value);
-    len.* += padded;
-}
-
 pub fn putString(buffer: *[max_message]u8, len: *usize, value: anytype) Error!void {
     const T = @TypeOf(value);
     const text: ?[]const u8 = switch (@typeInfo(T)) {
@@ -591,7 +582,15 @@ pub fn encodeBody(comptime message: Message, buffer: *[max_message]u8, fds: *[ma
             'u' => try put(buffer, &len, @as(u32, value)),
             'f' => try put(buffer, &len, @bitCast(@as(i32, @intFromFloat(@round(std.math.clamp(@as(f64, value), -8388608, 8388607) * 256))))),
             's' => try putString(buffer, &len, value),
-            'a' => try putArray(buffer, &len, value),
+            'a' => {
+                const bytes: []const u8 = value;
+                const padded = std.mem.alignForward(usize, bytes.len, 4);
+                if (len + 4 + padded > buffer.len) return error.Protocol;
+                try put(buffer, &len, @intCast(bytes.len));
+                @memset(buffer[len..][0..padded], 0);
+                @memcpy(buffer[len..][0..bytes.len], bytes);
+                len += padded;
+            },
             'o' => try put(buffer, &len, context.id(value)),
             'n' => {
                 if (@TypeOf(value) != NewId) @compileError("new_id arguments take wire.new_id");

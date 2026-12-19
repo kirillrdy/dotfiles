@@ -170,7 +170,14 @@ pub const View = struct {
         const width = @as(f64, @floatFromInt(target.width)) / canvas.scale;
         const height = @as(f64, @floatFromInt(target.height)) / canvas.scale;
         switch (frame.stage) {
-            .clock => self.paintClock(canvas, width, height),
+            .clock => {
+                const white = raster.hex(0xffffff);
+                const block = self.extent(.time)[1] + self.extent(.date)[1] + 48 + self.extent(.hint)[1];
+                var y = @max(0, @min(@floor(height / 3), height - block - 16));
+                y += self.centered(canvas, .time, width, y, white);
+                y += self.centered(canvas, .date, width, y, white);
+                _ = self.centered(canvas, .hint, width, y + 48, white);
+            },
             .prompt => self.paintPrompt(canvas, width, height, frame),
         }
     }
@@ -185,15 +192,6 @@ pub const View = struct {
 
     fn centered(self: *const View, canvas: raster.Canvas, label: Label, width: f64, y: f64, color: raster.Color) f64 {
         return login.paintCenteredMask(canvas, self.labelMask(label), self.scale, width, y, color);
-    }
-
-    fn paintClock(self: *const View, canvas: raster.Canvas, width: f64, height: f64) void {
-        const white = raster.hex(0xffffff);
-        const block = self.extent(.time)[1] + self.extent(.date)[1] + 48 + self.extent(.hint)[1];
-        var y = @max(0, @min(@floor(height / 3), height - block - 16));
-        y += self.centered(canvas, .time, width, y, white);
-        y += self.centered(canvas, .date, width, y, white);
-        _ = self.centered(canvas, .hint, width, y + 48, white);
     }
 
     fn paintPrompt(self: *const View, canvas: raster.Canvas, width: f64, height: f64, frame: Frame) void {

@@ -29,7 +29,17 @@ pub const Session = struct {
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .environ = environ, .connection = connection, .drm = drm };
         try self.findSession();
-        self.findSeat();
+        if (connection.callBlocking(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.DBus.Properties", .member = "Get" }, .{ "org.freedesktop.login1.Session", "Seat" }, 2000)) |reply| {
+            defer reply.deinit();
+            if (reply.message().read(struct { dbus.Value })) |seat| {
+                if (seat[0].lookupIndex(1)) |object| {
+                    switch (object) {
+                        .object_path => |p| _ = setPath(&self.seat_buffer, &self.seat_len, p),
+                        else => {},
+                    }
+                }
+            } else |_| {}
+        } else |_| {}
         const control = try connection.callBlocking(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.login1.Session", .member = "TakeControl" }, .{false}, 5000);
         control.deinit();
         _ = try connection.subscribe(login, "org.freedesktop.login1.Session", null, self.path(), mainloop.erase(signal), self);
@@ -84,17 +94,6 @@ pub const Session = struct {
             else => return error.NoSession,
         };
         if (!setPath(&self.path_buffer, &self.path_len, text) or std.mem.eql(u8, text, "/")) return error.NoSession;
-    }
-
-    fn findSeat(self: *Session) void {
-        const reply = self.connection.callBlocking(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.DBus.Properties", .member = "Get" }, .{ "org.freedesktop.login1.Session", "Seat" }, 2000) catch return;
-        defer reply.deinit();
-        const value = (reply.message().read(struct { dbus.Value }) catch return)[0];
-        const object = value.lookupIndex(1) orelse return;
-        switch (object) {
-            .object_path => |p| _ = setPath(&self.seat_buffer, &self.seat_len, p),
-            else => {},
-        }
     }
 
     pub fn takeDevice(self: *Session, node: [*:0]const u8) !Device {

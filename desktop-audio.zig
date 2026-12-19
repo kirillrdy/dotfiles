@@ -166,18 +166,6 @@ const pw_registry = struct {
             };
             return true;
         }
-        fn enumParams(self: *Object) void {
-            const connection = self.registry.connection orelse return;
-            const message = connection.begin();
-            message.int(0);
-            message.id(self.paramId());
-            message.int(0);
-            message.int(std.math.maxInt(i32));
-            message.none();
-            _ = connection.end(self.proxy, spa.PW_NODE_METHOD_ENUM_PARAMS) catch {
-                self.registry.failed = true;
-            };
-        }
         fn info(self: *Object, body: *wire.Reader) wire.Error!void {
             var mask: u64 = undefined;
             var props_bit: u64 = undefined;
@@ -207,7 +195,17 @@ const pw_registry = struct {
             if (count < 0 or count > 256) return error.Protocol;
             var infos: [256]ParamInfo = undefined;
             for (infos[0..@intCast(count)]) |*entry| entry.* = .{ .id = try params.id(), .flags = try params.uint() };
-            if (mask & params_bit != 0 and self.changedParams(infos[0..@intCast(count)])) self.enumParams();
+            if (mask & params_bit != 0 and self.changedParams(infos[0..@intCast(count)])) if (self.registry.connection) |connection| {
+                const message = connection.begin();
+                message.int(0);
+                message.id(self.paramId());
+                message.int(0);
+                message.int(std.math.maxInt(i32));
+                message.none();
+                _ = connection.end(self.proxy, spa.PW_NODE_METHOD_ENUM_PARAMS) catch {
+                    self.registry.failed = true;
+                };
+            };
             self.registry.service.schedule();
         }
         fn changedParams(self: *Object, params: []const ParamInfo) bool {
@@ -929,14 +927,6 @@ pub const Feedback = struct {
     position: f64 = 0,
     deadline: i64 = 0,
 
-    pub fn playing(self: *Feedback) bool {
-        const node = self.node orelse return false;
-        return switch (node.state.load(.acquire)) {
-            .connecting, .paused, .streaming => std.Io.Clock.awake.now(self.io).toMicroseconds() < self.deadline,
-            .failed, .finished => false,
-        };
-    }
-
     fn stop(self: *Feedback) void {
         if (self.node) |node| node.destroy();
         self.node = null;
@@ -945,7 +935,10 @@ pub const Feedback = struct {
     }
 
     pub fn play(self: *Feedback, path: []const u8) void {
-        if (self.playing()) return;
+        if (self.node) |node| switch (node.state.load(.acquire)) {
+            .connecting, .paused, .streaming => if (std.Io.Clock.awake.now(self.io).toMicroseconds() < self.deadline) return,
+            .failed, .finished => {},
+        };
         self.stop();
         if (self.bytes == null or self.path == null or !std.mem.eql(u8, self.path.?, path)) {
             if (self.bytes) |old| self.allocator.free(old);

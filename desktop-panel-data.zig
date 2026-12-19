@@ -88,13 +88,6 @@ fn readCpu(allocator: std.mem.Allocator, io: std.Io) ![8]u64 {
     }
     return cpuCounters(try read(allocator, io, "/proc/stat"));
 }
-fn readMemory(allocator: std.mem.Allocator, io: std.Io) ![3]f64 {
-    if (darwin) {
-        const bytes = macos.memory() orelse return error.MemoryUnavailable;
-        return memoryShares(bytes.total, .{ bytes.used, 0, bytes.cache });
-    }
-    return memoryUsage(try read(allocator, io, "/proc/meminfo"));
-}
 pub fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
     return @import("desktop-paths.zig").readFile(allocator, io, path, 4 * 1024 * 1024);
 }
@@ -138,7 +131,10 @@ pub const Monitor = struct {
             self.sequences[0] += 1;
         }
         if (now - self.last[1] >= 5) {
-            self.memory = try readMemory(allocator, io);
+            if (darwin) {
+                const bytes = macos.memory() orelse return error.MemoryUnavailable;
+                self.memory = memoryShares(bytes.total, .{ bytes.used, 0, bytes.cache });
+            } else self.memory = memoryUsage(try read(allocator, io, "/proc/meminfo"));
             self.last[1] = now;
             self.sequences[1] += 1;
         }

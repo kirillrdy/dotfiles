@@ -678,18 +678,6 @@ pub const Dialog = struct {
         self.view.count = self.visible_entries.items.len;
         try self.renderRows();
     }
-    fn fileIcon(entry: files.Entry) []const u8 {
-        if (entry.directory) return "folder";
-        const extension = std.fs.path.extension(entry.name);
-        if (std.ascii.eqlIgnoreCase(extension, ".pdf") or std.ascii.eqlIgnoreCase(extension, ".md")) return "x-office-document";
-        const mime = entry.content_type orelse return "text-x-generic";
-        if (std.mem.startsWith(u8, mime, "image/")) return "image-x-generic";
-        if (std.mem.startsWith(u8, mime, "video/")) return "video-x-generic";
-        if (std.mem.startsWith(u8, mime, "audio/")) return "audio-x-generic";
-        if (std.mem.eql(u8, mime, "application/pdf")) return "application-pdf";
-        if (std.mem.indexOf(u8, mime, "zip") != null or std.mem.indexOf(u8, mime, "compressed") != null) return "package-x-generic";
-        return "text-x-generic";
-    }
     fn renderRows(self: *Dialog) !void {
         self.view.rows = &.{};
         self.rows.clearRetainingCapacity();
@@ -707,7 +695,27 @@ pub const Dialog = struct {
             const entry = listing.entries.items[index];
             const id = try self.ui.add(.toggle, entry.label, false);
             self.ui.setChecked(id, entry.selected);
-            try self.rows.append(self.arena.allocator(), .{ .item = id, .entry = index, .ordinal = ordinal, .icon = fileIcon(entry), .size = entry.size, .modified = entry.modified, .directory = entry.directory });
+            const extension = std.fs.path.extension(entry.name);
+            const icon: []const u8 = if (entry.directory)
+                "folder"
+            else if (std.ascii.eqlIgnoreCase(extension, ".pdf") or std.ascii.eqlIgnoreCase(extension, ".md"))
+                "x-office-document"
+            else if (entry.content_type) |mime|
+                if (std.mem.startsWith(u8, mime, "image/"))
+                    "image-x-generic"
+                else if (std.mem.startsWith(u8, mime, "video/"))
+                    "video-x-generic"
+                else if (std.mem.startsWith(u8, mime, "audio/"))
+                    "audio-x-generic"
+                else if (std.mem.eql(u8, mime, "application/pdf"))
+                    "application-pdf"
+                else if (std.mem.indexOf(u8, mime, "zip") != null or std.mem.indexOf(u8, mime, "compressed") != null)
+                    "package-x-generic"
+                else
+                    "text-x-generic"
+            else
+                "text-x-generic";
+            try self.rows.append(self.arena.allocator(), .{ .item = id, .entry = index, .ordinal = ordinal, .icon = icon, .size = entry.size, .modified = entry.modified, .directory = entry.directory });
         }
         self.syncAccept();
         self.message("");

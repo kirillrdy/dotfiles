@@ -32,19 +32,6 @@ const Directory = struct {
         } * self.scale;
         return @max(0, @max(low - requested, requested - high));
     }
-
-    fn betterThan(self: Directory, candidate_d: i64, current: ?Directory, current_d: i64, size: u32, scale: u32) bool {
-        const best = current orelse return true;
-        if (candidate_d != current_d) return candidate_d < current_d;
-        const requested = @as(i64, size) * scale;
-        const cand_size = self.size * self.scale;
-        const best_size = best.size * best.scale;
-        const cand_downscale = cand_size >= requested;
-        const best_downscale = best_size >= requested;
-        if (cand_downscale != best_downscale) return cand_downscale;
-        if (cand_size != best_size) return if (cand_downscale) cand_size < best_size else cand_size > best_size;
-        return self.scale == scale and best.scale != scale;
-    }
 };
 const Theme = struct { name: []const u8, dirs: std.ArrayList(Directory) = .empty, inherits: std.ArrayList([]const u8) = .empty };
 const Cached = struct { name: []const u8, size: u32, scale: u32, path: ?[]const u8 };
@@ -148,7 +135,25 @@ pub const Resolver = struct {
                 if (dir.size <= 0 or dir.path.len == 0 or dir.path[0] == '/' or std.mem.indexOfScalar(u8, dir.path, 0) != null or parent) continue;
                 const d = dir.distance(size, scale);
                 if (exact and (d != 0 or dir.scale != scale)) continue;
-                if (!exact and !dir.betterThan(d, best_dir, distance, size, scale)) continue;
+                // Prefer the nearest size, then downscaling over upscaling, then the closer size, then the exact scale.
+                if (!exact) if (best_dir) |current| {
+                    if (d != distance) {
+                        if (d > distance) continue;
+                    } else {
+                        const requested = @as(i64, size) * scale;
+                        const cand_size = dir.size * dir.scale;
+                        const best_size = current.size * current.scale;
+                        const cand_downscale = cand_size >= requested;
+                        const best_downscale = best_size >= requested;
+                        const better = if (cand_downscale != best_downscale)
+                            cand_downscale
+                        else if (cand_size != best_size)
+                            (if (cand_downscale) cand_size < best_size else cand_size > best_size)
+                        else
+                            dir.scale == scale and current.scale != scale;
+                        if (!better) continue;
+                    }
+                };
                 for (self.roots) |root| {
                     if (try self.file(root, theme.name, dir.path, name)) |path| {
                         if (exact) return path;

@@ -203,8 +203,22 @@ pub const claude = struct {
         const now = std.Io.Clock.real.now(io).toSeconds();
         const dir = environ.get("CLAUDE_CONFIG_DIR") orelse try std.fmt.allocPrint(allocator, "{s}/.claude", .{environ.get("HOME") orelse return error.NoHome});
         const path = try std.fmt.allocPrint(allocator, "{s}/.credentials.json", .{dir});
-        const raw = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(4 * 1024 * 1024)) catch
-            (if (@import("builtin").os.tag.isDarwin()) keychain(allocator, io) else null) orelse return unavailable("Claude", "Sign in with claude to see account usage");
+        var raw: []const u8 = undefined;
+        if (std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(4 * 1024 * 1024))) |bytes| {
+            raw = bytes;
+        } else |_| if (@import("builtin").os.tag.isDarwin()) {
+            const result = std.process.run(allocator, io, .{
+                .argv = &.{ "/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w" },
+                .stdout_limit = .limited(4 * 1024 * 1024),
+                .stderr_limit = .limited(64 * 1024),
+            }) catch return unavailable("Claude", "Sign in with claude to see account usage");
+            allocator.free(result.stderr);
+            if (!result.term.success()) {
+                allocator.free(result.stdout);
+                return unavailable("Claude", "Sign in with claude to see account usage");
+            }
+            raw = result.stdout;
+        } else return unavailable("Claude", "Sign in with claude to see account usage");
         const oauth = jsonGet(try parseJson(allocator, raw), "claudeAiOauth");
         const token = jsonString(jsonGet(oauth, "accessToken"));
         if (token.len == 0) return unavailable("Claude", "Sign in with claude to see account usage");
@@ -223,20 +237,6 @@ pub const claude = struct {
         defer allocator.free(response.body);
         if (try statusError(allocator, "Claude", response.status, "Claude login needs refreshing; run claude")) |report| return report;
         return .{ .name = "Claude", .windows = parseUsage(try parseJson(allocator, response.body)) };
-    }
-
-    fn keychain(allocator: std.mem.Allocator, io: std.Io) ?[]const u8 {
-        const result = std.process.run(allocator, io, .{
-            .argv = &.{ "/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w" },
-            .stdout_limit = .limited(4 * 1024 * 1024),
-            .stderr_limit = .limited(64 * 1024),
-        }) catch return null;
-        allocator.free(result.stderr);
-        if (!result.term.success()) {
-            allocator.free(result.stdout);
-            return null;
-        }
-        return result.stdout;
     }
 };
 
@@ -263,30 +263,10 @@ pub const antigravity = struct {
         return null;
     }
 
-    fn tighter(current: ?Window, candidate: Window) Window {
-        const prev = current orelse return candidate;
-        if (candidate.used > prev.used) return candidate;
-        if (candidate.used < prev.used) return prev;
-        if (candidate.reset_at) |c_reset| {
-            if (prev.reset_at) |p_reset| return if (c_reset < p_reset) candidate else prev;
-            return candidate;
-        }
-        return prev;
-    }
-
     fn mentions(text: []const u8, word: []const u8) bool {
         var buffer: [128]u8 = undefined;
         const lower = std.ascii.lowerString(buffer[0..@min(text.len, buffer.len)], text[0..@min(text.len, buffer.len)]);
         return std.mem.indexOf(u8, lower, word) != null;
-    }
-
-    fn isThirdParty(group: std.json.Value, bucket: std.json.Value) bool {
-        const group_name = jsonString(jsonGet(group, "displayName"));
-        if (mentions(group_name, "gemini")) return false;
-        if (mentions(group_name, "claude") or mentions(group_name, "gpt")) return true;
-        if (std.mem.startsWith(u8, jsonString(jsonGet(bucket, "bucketId")), "3p")) return true;
-        const model = jsonString(jsonGet(bucket, "modelId"));
-        return mentions(model, "claude") or mentions(model, "gpt");
     }
 
     pub fn parseUsage(data: std.json.Value) [2]?Window {
@@ -308,12 +288,31 @@ pub const antigravity = struct {
         for (lists[0..count], owners[0..count]) |list, group| {
             if (list != .array) continue;
             for (list.array.items) |bucket| {
-                if (isThirdParty(group, bucket)) continue;
+                // Skip third-party models, unless the group is Gemini's.
+                const group_name = jsonString(jsonGet(group, "displayName"));
+                if (!mentions(group_name, "gemini")) {
+                    if (mentions(group_name, "claude") or mentions(group_name, "gpt")) continue;
+                    if (std.mem.startsWith(u8, jsonString(jsonGet(bucket, "bucketId")), "3p")) continue;
+                    const model = jsonString(jsonGet(bucket, "modelId"));
+                    if (mentions(model, "claude") or mentions(model, "gpt")) continue;
+                }
                 if (jsonGet(bucket, "disabled") == .bool and jsonGet(bucket, "disabled").bool) continue;
                 const fraction = jsonNumber(jsonGet(bucket, "remainingFraction")) orelse continue;
                 const window: Window = .{ .used = (1 - std.math.clamp(fraction, 0, 1)) * 100, .reset_at = datetime.parseTimestamp(jsonString(jsonGet(bucket, "resetTime"))) };
                 if (slot(bucket)) |i| {
-                    windows[i] = tighter(windows[i], window);
+                    // Keep the tighter window: higher usage, then the sooner reset.
+                    const prev = windows[i] orelse {
+                        windows[i] = window;
+                        continue;
+                    };
+                    if (window.used > prev.used) {
+                        windows[i] = window;
+                        continue;
+                    }
+                    if (window.used < prev.used) continue;
+                    if (window.reset_at) |c_reset| {
+                        if (prev.reset_at == null or c_reset < prev.reset_at.?) windows[i] = window;
+                    }
                     continue;
                 }
                 const reset = window.reset_at orelse std.math.maxInt(i64);

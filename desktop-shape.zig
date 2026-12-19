@@ -70,27 +70,23 @@ pub const Face = struct {
                 value = @floatFromInt(hhea.i16At(4 + 2 * i) catch 0);
             };
             var v = value orelse continue;
-            v += self.metricDelta(metric, coords);
+            if (self.mvar) |mvar| if (nonzero(coords)) {
+                const record_size = mvar.u16At(6) catch 0;
+                const count = mvar.u16At(8) catch 0;
+                const store_offset = mvar.u16At(10) catch 0;
+                if (store_offset != 0 and record_size >= 8) if (mvar.from(store_offset)) |store| {
+                    for (0..count) |j| {
+                        const at = 12 + @as(usize, record_size) * j;
+                        if ((mvar.u32At(at) catch break) != metric) continue;
+                        v += varDelta(store, mvar.u16At(at + 4) catch break, mvar.u16At(at + 6) catch break, coords);
+                        break;
+                    }
+                } else |_| {};
+            };
             v = if (i == 0) @abs(v) else -@abs(v);
             result[i] = @intFromFloat(std.math.clamp(@round(v * scale / upem), -1e9, 1e9));
         }
         return result;
-    }
-
-    fn metricDelta(self: *const Face, metric: u32, coords: []const f32) f32 {
-        const mvar = self.mvar orelse return 0;
-        if (!nonzero(coords)) return 0;
-        const record_size = mvar.u16At(6) catch return 0;
-        const count = mvar.u16At(8) catch return 0;
-        const store_offset = mvar.u16At(10) catch return 0;
-        if (store_offset == 0 or record_size < 8) return 0;
-        const store = mvar.from(store_offset) catch return 0;
-        for (0..count) |i| {
-            const at = 12 + @as(usize, record_size) * i;
-            if ((mvar.u32At(at) catch return 0) != metric) continue;
-            return varDelta(store, mvar.u16At(at + 4) catch return 0, mvar.u16At(at + 6) catch return 0, coords);
-        }
-        return 0;
     }
 
     fn advance(self: *const Face, glyph: u32, coords: []const f32) f32 {
@@ -437,14 +433,6 @@ const Shaper = struct {
         return null;
     }
 
-    fn applyNested(self: *Shaper, index: u16, i: usize) bool {
-        if (self.nesting >= max_nesting) return false;
-        const lookup = self.layout.lookup(index) orelse return false;
-        self.nesting += 1;
-        defer self.nesting -= 1;
-        return self.applyAt(lookup, i, false) != null;
-    }
-
     fn setGlyph(item: *Info, glyph: u32) void {
         item.glyph = glyph;
         item.substituted = true;
@@ -479,7 +467,24 @@ const Shaper = struct {
                     var positions: [max_context]usize = undefined;
                     const rest: Sequence = .{ .data = try ligature.from(4) };
                     if (!self.matchInput(i, rest, components, &positions)) continue;
-                    self.ligate(positions[0..components], try ligature.u16At(0));
+                    const ligature_glyph = try ligature.u16At(0);
+                    const items = self.buffer.items;
+                    const first = positions[0];
+                    if (components > 1) {
+                        var start = first;
+                        var end = positions[components - 1] + 1;
+                        var cluster = items[start].cluster;
+                        for (items[start..end]) |item| cluster = @min(cluster, item.cluster);
+                        while (end < items.len and items[end - 1].cluster == items[end].cluster) end += 1;
+                        while (start > 0 and items[start - 1].cluster == items[start].cluster) start -= 1;
+                        for (items[start..end]) |*item| item.cluster = cluster;
+                    }
+                    setGlyph(&items[first], ligature_glyph);
+                    var remaining: usize = components;
+                    while (remaining > 1) {
+                        remaining -= 1;
+                        _ = self.buffer.orderedRemove(positions[remaining]);
+                    }
                     return i + 1;
                 }
                 return null;
@@ -493,29 +498,6 @@ const Shaper = struct {
             },
             else => return null,
         }
-    }
-
-    fn ligate(self: *Shaper, positions: []const usize, glyph: u32) void {
-        const items = self.buffer.items;
-        const first = positions[0];
-        if (positions.len > 1) self.mergeClusters(first, positions[positions.len - 1] + 1);
-        setGlyph(&items[first], glyph);
-        var k = positions.len;
-        while (k > 1) {
-            k -= 1;
-            _ = self.buffer.orderedRemove(positions[k]);
-        }
-    }
-
-    fn mergeClusters(self: *Shaper, start_in: usize, end_in: usize) void {
-        const items = self.buffer.items;
-        var start = start_in;
-        var end = end_in;
-        var cluster = items[start].cluster;
-        for (items[start..end]) |item| cluster = @min(cluster, item.cluster);
-        while (end < items.len and items[end - 1].cluster == items[end].cluster) end += 1;
-        while (start > 0 and items[start - 1].cluster == items[start].cluster) start -= 1;
-        for (items[start..end]) |*item| item.cluster = cluster;
     }
 
     fn chainedContext(self: *Shaper, sub: Bytes, i: usize) Error!?usize {
@@ -547,7 +529,12 @@ const Shaper = struct {
             const at = positions[@intCast(index)];
             if (at >= self.buffer.items.len) continue;
             const before: isize = @intCast(self.buffer.items.len);
-            if (!self.applyNested(lookup, at)) continue;
+            if (self.nesting >= max_nesting) continue;
+            const nested = self.layout.lookup(lookup) orelse continue;
+            self.nesting += 1;
+            const applied = self.applyAt(nested, at, false) != null;
+            self.nesting -= 1;
+            if (!applied) continue;
             var delta: isize = @as(isize, @intCast(self.buffer.items.len)) - before;
             if (delta == 0) continue;
             end += delta;

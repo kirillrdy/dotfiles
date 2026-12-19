@@ -413,21 +413,20 @@ pub const Usage = struct {
         for (&self.percent) |*label| try label.prepare(allocator, &self.renderer, scale, 13, true, null);
         for (&self.reset) |*label| try label.prepare(allocator, &self.renderer, scale, 11, false, 300);
         try self.refresh.prepare(allocator, &self.renderer, scale, 12, true, null);
-        try self.prepareRefreshIcon(allocator, scale);
+        if (self.refresh_icon_scale != scale) {
+            if (@import("desktop-icons.zig").load(self.resources, allocator, "view-refresh-symbolic", 14, scale, @import("desktop-icons.zig").white)) |image| {
+                defer allocator.free(image.pixels);
+                var width: u32 = 0;
+                var height: u32 = 0;
+                const coverage = try imaging.alphaMask(allocator, image, &width, &height);
+                if (self.refresh_icon) |old| old.deinit(allocator);
+                self.refresh_icon = .{ .pixels = coverage, .width = width, .height = height, .left = 0, .top = 0 };
+                self.refresh_icon_scale = scale;
+            }
+        }
         try self.checked.prepare(allocator, &self.renderer, scale, 10, false, 174);
         try self.error_label.prepare(allocator, &self.renderer, scale, 11, false, 300);
         self.height = @intFromFloat(280 + (if (self.error_label.value.len == 0) @as(f64, 0) else self.error_label.height() + 12));
-    }
-    fn prepareRefreshIcon(self: *Usage, allocator: std.mem.Allocator, scale: u32) !void {
-        if (self.refresh_icon_scale == scale) return;
-        const image = @import("desktop-icons.zig").load(self.resources, allocator, "view-refresh-symbolic", 14, scale, @import("desktop-icons.zig").white) orelse return;
-        defer allocator.free(image.pixels);
-        var width: u32 = 0;
-        var height: u32 = 0;
-        const coverage = try imaging.alphaMask(allocator, image, &width, &height);
-        if (self.refresh_icon) |old| old.deinit(allocator);
-        self.refresh_icon = .{ .pixels = coverage, .width = width, .height = height, .left = 0, .top = 0 };
-        self.refresh_icon_scale = scale;
     }
     pub fn refreshRect(_: *const Usage) Rect {
         return .{ .x = 20, .y = 226, .width = 100, .height = 32 };

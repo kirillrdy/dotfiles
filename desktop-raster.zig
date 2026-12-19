@@ -568,7 +568,18 @@ pub fn blitWithOptions(target: Buffer, image: Image, destination: Rect, options:
     const step_y = @as(f64, @floatFromInt(image.height)) / destination.height;
     if (image.format == .argb and image.stride % 4 == 0 and @intFromPtr(image.pixels.ptr) % 4 == 0) {
         if (step_x == 1 and step_y == 1 and destination.x == @floor(destination.x) and destination.y == @floor(destination.y)) {
-            blitArgbAligned(target, image, destination, x0, y0, x1, y1, options);
+            @setRuntimeSafety(false);
+            const opacity_255: u32 = @intFromFloat(@round(options.opacity * 255));
+            if (opacity_255 == 0) return;
+            const src_pixels: [*]const u32 = @ptrCast(@alignCast(image.pixels.ptr));
+            const src_stride = image.stride / 4;
+            const dx: i64 = @intFromFloat(destination.x);
+            const dy: i64 = @intFromFloat(destination.y);
+            const sx: usize = @intCast(@as(i64, @intCast(x0)) - dx);
+            for (y0..y1) |y| {
+                const sy: usize = @intCast(@as(i64, @intCast(y)) - dy);
+                compositeBlitRow(target.pixels[y * target.width ..], src_pixels[sy * src_stride + sx ..][0 .. x1 - x0], x0, x1, y, options, opacity_255);
+            }
             return;
         }
         const use_bilinear = options.filter == .bilinear or (step_x <= 4.0 / 3.0 and step_y <= 4.0 / 3.0);
@@ -674,19 +685,16 @@ fn blendRowsMulti(out: []u32, src_pixels: [*]const u32, src_stride: usize, first
     }
 }
 
-fn shapeRoundedRect(shape: Shape) ?struct { rect: Rect, rad: f64 } {
-    return switch (shape) {
+fn compositeBlitRow(dest_row: []u32, out_row: []const u32, tx0: usize, tx1: usize, y: usize, options: BlitOptions, opacity_255: u32) void {
+    const shape = options.shape orelse return vec.overSpan(dest_row[tx0..tx1], out_row[0 .. tx1 - tx0], opacity_255);
+    const py = @as(f64, @floatFromInt(y)) + 0.5;
+    const rounded_shape: ?struct { rect: Rect, rad: f64 } = switch (shape) {
         .rounded => |r| .{ .rect = r, .rad = @max(0, @min(r.width, r.height) / 2) },
         .rounded_rect => |v| .{ .rect = v.rect, .rad = @max(0, @min(v.radius, @min(v.rect.width, v.rect.height) / 2)) },
         .circle => |v| .{ .rect = .{ .x = v.center.x - v.radius, .y = v.center.y - v.radius, .width = 2 * v.radius, .height = 2 * v.radius }, .rad = @max(0, v.radius) },
         else => null,
     };
-}
-
-fn compositeBlitRow(dest_row: []u32, out_row: []const u32, tx0: usize, tx1: usize, y: usize, options: BlitOptions, opacity_255: u32) void {
-    const shape = options.shape orelse return vec.overSpan(dest_row[tx0..tx1], out_row[0 .. tx1 - tx0], opacity_255);
-    const py = @as(f64, @floatFromInt(y)) + 0.5;
-    if (shapeRoundedRect(shape)) |rr| {
+    if (rounded_shape) |rr| {
         const span = roundedScanlineSpan(rr.rect.x + rr.rect.width / 2, rr.rect.y + rr.rect.height / 2, rr.rect.width / 2, rr.rect.height / 2, rr.rad, 0.5, py, 0, 1, tx0, tx1) orelse return;
         if (span.inner_x1 > span.inner_x0) {
             vec.overSpan(dest_row[span.inner_x0..span.inner_x1], out_row[span.inner_x0 - tx0 .. span.inner_x1 - tx0], opacity_255);
@@ -701,21 +709,6 @@ fn compositeBlitRow(dest_row: []u32, out_row: []const u32, tx0: usize, tx1: usiz
 fn fadeOver(dest: *u32, source: u32, coverage: f64) void {
     const f: u32 = @intFromFloat(@round(coverage * 255));
     if (f > 0) dest.* = vec.over(dest.*, if (f == 255) source else vec.fade(source, f));
-}
-
-fn blitArgbAligned(target: Buffer, image: Image, destination: Rect, x0: usize, y0: usize, x1: usize, y1: usize, options: BlitOptions) void {
-    @setRuntimeSafety(false);
-    const opacity_255: u32 = @intFromFloat(@round(options.opacity * 255));
-    if (opacity_255 == 0) return;
-    const src_pixels: [*]const u32 = @ptrCast(@alignCast(image.pixels.ptr));
-    const src_stride = image.stride / 4;
-    const dx: i64 = @intFromFloat(destination.x);
-    const dy: i64 = @intFromFloat(destination.y);
-    const sx: usize = @intCast(@as(i64, @intCast(x0)) - dx);
-    for (y0..y1) |y| {
-        const sy: usize = @intCast(@as(i64, @intCast(y)) - dy);
-        compositeBlitRow(target.pixels[y * target.width ..], src_pixels[sy * src_stride + sx ..][0 .. x1 - x0], x0, x1, y, options, opacity_255);
-    }
 }
 
 fn blitArgbBilinear(target: Buffer, image: Image, destination: Rect, x0: usize, y0: usize, x1: usize, y1: usize, step_x: f64, step_y: f64, options: BlitOptions) void {

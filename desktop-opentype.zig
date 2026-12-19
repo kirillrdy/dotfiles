@@ -168,7 +168,19 @@ pub const Font = struct {
         const table = self.cmap orelse return 0;
         return switch (self.cmap_format) {
             4 => format4(table, cp) catch 0,
-            12 => format12(table, cp) catch 0,
+            12 => {
+                const count = table.u32At(12) catch return 0;
+                var low: usize = 0;
+                var high: usize = count;
+                while (low < high) {
+                    const mid = low + (high - low) / 2;
+                    const at = 16 + 12 * mid;
+                    const start = table.u32At(at) catch return 0;
+                    const end = table.u32At(at + 4) catch return 0;
+                    if (cp < start) high = mid else if (cp > end) low = mid + 1 else return std.math.add(u32, table.u32At(at + 8) catch return 0, cp - start) catch 0;
+                }
+                return 0;
+            },
             else => 0,
         };
     }
@@ -195,20 +207,6 @@ pub const Font = struct {
         if (range == 0) return @as(u16, @truncate(cp +% delta));
         const glyph = try table.u16At(ranges + 2 * low + range + 2 * (cp - start));
         return if (glyph == 0) 0 else @as(u16, @truncate(glyph +% delta));
-    }
-
-    fn format12(table: Bytes, cp: u32) Error!u32 {
-        const count = try table.u32At(12);
-        var low: usize = 0;
-        var high: usize = count;
-        while (low < high) {
-            const mid = low + (high - low) / 2;
-            const at = 16 + 12 * mid;
-            const start = try table.u32At(at);
-            const end = try table.u32At(at + 4);
-            if (cp < start) high = mid else if (cp > end) low = mid + 1 else return std.math.add(u32, try table.u32At(at + 8), cp - start) catch error.InvalidFont;
-        }
-        return 0;
     }
 
     pub fn normalize(self: *const Font, design: []const f32, out: []f32) void {
@@ -259,17 +257,13 @@ pub const Font = struct {
 
     const Point = struct { x: f32, y: f32, on: bool };
 
-    fn glyphData(self: *const Font, glyph: u32) Error![]const u8 {
-        const loca = self.loca.?;
-        const start: usize = if (self.long_loca) try loca.u32At(4 * glyph) else @as(usize, try loca.u16At(2 * glyph)) * 2;
-        const end: usize = if (self.long_loca) try loca.u32At(4 * glyph + 4) else @as(usize, try loca.u16At(2 * glyph + 2)) * 2;
-        if (end < start) return error.InvalidFont;
-        return self.glyf.?.slice(start, end - start);
-    }
-
     fn glyphPoints(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: *std.ArrayList(Point), ends: *std.ArrayList(u16), depth: u32) Error!void {
         if (depth > 8 or glyph >= self.num_glyphs) return error.InvalidFont;
-        const data: Bytes = .{ .data = try self.glyphData(glyph) };
+        const loca = self.loca.?;
+        const glyph_start: usize = if (self.long_loca) try loca.u32At(4 * glyph) else @as(usize, try loca.u16At(2 * glyph)) * 2;
+        const glyph_end: usize = if (self.long_loca) try loca.u32At(4 * glyph + 4) else @as(usize, try loca.u16At(2 * glyph + 2)) * 2;
+        if (glyph_end < glyph_start) return error.InvalidFont;
+        const data: Bytes = .{ .data = try self.glyf.?.slice(glyph_start, glyph_end - glyph_start) };
         if (data.data.len == 0) return;
         const contours = try data.i16At(0);
         if (contours >= 0) {

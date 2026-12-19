@@ -31,8 +31,23 @@ pub const Database = struct {
         try paths.appendDataDirs(allocator, &directories, environ, dirs, "mime");
         for (directories.items) |directory| {
             if (read(allocator, io, directory, "globs2")) |data| try self.addGlobs(allocator, data);
-            if (read(allocator, io, directory, "aliases")) |data| try self.addAliases(allocator, data);
-            if (read(allocator, io, directory, "subclasses")) |data| try self.addSubclasses(allocator, data);
+            if (read(allocator, io, directory, "aliases")) |data| {
+                var lines = std.mem.splitScalar(u8, data, '\n');
+                while (lines.next()) |line| {
+                    const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
+                    const result = try self.aliases.getOrPut(allocator, line[0..space]);
+                    if (!result.found_existing) result.value_ptr.* = line[space + 1 ..];
+                }
+            }
+            if (read(allocator, io, directory, "subclasses")) |data| {
+                var lines = std.mem.splitScalar(u8, data, '\n');
+                while (lines.next()) |line| {
+                    const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
+                    const result = try self.parents.getOrPut(allocator, line[0..space]);
+                    if (!result.found_existing) result.value_ptr.* = .empty;
+                    try result.value_ptr.append(allocator, line[space + 1 ..]);
+                }
+            }
             if (read(allocator, io, directory, "magic")) |data| self.addMagic(allocator, data) catch {};
         }
         return self;
@@ -80,25 +95,6 @@ pub const Database = struct {
             for (list.items) |existing| {
                 if (std.mem.eql(u8, existing.pattern, pattern) and std.mem.eql(u8, existing.mime, mime)) break;
             } else try list.append(allocator, glob);
-        }
-    }
-
-    fn addAliases(self: *Database, allocator: std.mem.Allocator, data: []const u8) !void {
-        var lines = std.mem.splitScalar(u8, data, '\n');
-        while (lines.next()) |line| {
-            const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
-            const result = try self.aliases.getOrPut(allocator, line[0..space]);
-            if (!result.found_existing) result.value_ptr.* = line[space + 1 ..];
-        }
-    }
-
-    fn addSubclasses(self: *Database, allocator: std.mem.Allocator, data: []const u8) !void {
-        var lines = std.mem.splitScalar(u8, data, '\n');
-        while (lines.next()) |line| {
-            const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
-            const result = try self.parents.getOrPut(allocator, line[0..space]);
-            if (!result.found_existing) result.value_ptr.* = .empty;
-            try result.value_ptr.append(allocator, line[space + 1 ..]);
         }
     }
 

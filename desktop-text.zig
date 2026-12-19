@@ -388,19 +388,6 @@ const Layout = struct {
         self.decorations.deinit(self.allocator);
     }
 
-    fn styleAt(self: *const Layout, offset: usize) Style {
-        var style: Style = .{};
-        for (self.spans) |span| if (offset >= span.start and offset < span.end) {
-            if (span.style.weight) |w| style.weight = w;
-            if (span.style.italic) |v| style.italic = v;
-            style.scale = std.math.clamp(style.scale * span.style.scale, 1.0 / 64.0, 64);
-            style.underline = style.underline or span.style.underline;
-            style.strike = style.strike or span.style.strike;
-            if (span.style.mono) |v| style.mono = v;
-        };
-        return style;
-    }
-
     fn points(self: *const Layout, size: f64) f64 {
         return size * 72 / (96 * self.options.scale);
     }
@@ -414,7 +401,15 @@ const Layout = struct {
             const end = view.i;
             const offset = end - slice.len;
             const value = std.unicode.utf8Decode(slice) catch 0xFFFD;
-            const style = self.styleAt(offset);
+            var style: Style = .{};
+            for (self.spans) |span| if (offset >= span.start and offset < span.end) {
+                if (span.style.weight) |w| style.weight = w;
+                if (span.style.italic) |v| style.italic = v;
+                style.scale = std.math.clamp(style.scale * span.style.scale, 1.0 / 64.0, 64);
+                style.underline = style.underline or span.style.underline;
+                style.strike = style.strike or span.style.strike;
+                if (span.style.mono) |v| style.mono = v;
+            };
             var chosen: ?*Face = null;
             if (previous_face) |previous| {
                 const stays = if (previous.font.cblc == null) isNeutral(value) and previous.has(value) else switch (value) {
@@ -458,17 +453,6 @@ const Layout = struct {
     fn shape(self: *Layout, item: Item, start: usize, end: usize) ![]shaper.Glyph {
         item.face.configure(item.size, self.points(item.size), item.weight);
         return item.face.shape(self.allocator, self.text, start, end);
-    }
-
-    fn measure(self: *Layout) !void {
-        self.advances = try self.allocator.alloc(f64, self.text.len + 1);
-        @memset(self.advances, 0);
-        for (self.items.items) |item| {
-            if (self.text[item.start] == '\n') continue;
-            const shaped = try self.shape(item, item.start, item.end);
-            defer self.allocator.free(shaped);
-            for (shaped) |glyph| self.advances[glyph.cluster] += snap(glyph.x_advance);
-        }
     }
 
     fn width(self: *const Layout, start: usize, end: usize) f64 {
@@ -523,7 +507,12 @@ const Layout = struct {
                         offset = start + 1;
                         while (offset < stop) : (offset += 1) {
                             if ((text[offset] & 0xC0) == 0x80) continue;
-                            const needs = self.intraWord(offset);
+                            const letter = struct {
+                                fn f(c: u21) bool {
+                                    return if (c < 0x80) std.ascii.isAlphabetic(@intCast(c)) else !isNeutral(c);
+                                }
+                            }.f;
+                            const needs = if (self.around(offset)) |pair| letter(pair[0]) and letter(pair[1]) else false;
                             if (self.width(start, offset) + (if (needs) hyphen_width else 0) > w) break;
                             best = offset;
                             hyphen = needs;
@@ -579,16 +568,6 @@ const Layout = struct {
 
     const Run = struct { item: Item, start: usize, end: usize };
 
-    fn intraWord(self: *const Layout, offset: usize) bool {
-        const prev, const next = self.around(offset) orelse return false;
-        const letter = struct {
-            fn f(c: u21) bool {
-                return if (c < 0x80) std.ascii.isAlphabetic(@intCast(c)) else !isNeutral(c);
-            }
-        }.f;
-        return letter(prev) and letter(next);
-    }
-
     const SymbolInfo = struct { glyphs: []shaper.Glyph, item: Item, width: f64 };
 
     fn symbolItem(self: *Layout, near: Item, symbol: []const u8) !SymbolInfo {
@@ -616,7 +595,14 @@ const Layout = struct {
         }
         try self.itemize();
         if (self.items.items.len == 0) return error.FontMap;
-        try self.measure();
+        self.advances = try self.allocator.alloc(f64, self.text.len + 1);
+        @memset(self.advances, 0);
+        for (self.items.items) |item| {
+            if (self.text[item.start] == '\n') continue;
+            const shaped = try self.shape(item, item.start, item.end);
+            defer self.allocator.free(shaped);
+            for (shaped) |glyph| self.advances[glyph.cluster] += snap(glyph.x_advance);
+        }
         const lines = try self.breakLines();
         defer self.allocator.free(lines);
         const limit: ?f64 = if (self.options.width) |w| @floatFromInt(w) else null;

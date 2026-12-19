@@ -166,7 +166,18 @@ const App = struct {
     }
 
     fn tick(self: *App) void {
-        self.followAppearance();
+        const appearance = send(Id, self.widgets[0].button(), "effectiveAppearance", .{});
+        if (send(?[*:0]const u8, send(Id, appearance, "name", .{}), "UTF8String", .{})) |name| {
+            const dark = std.mem.indexOf(u8, std.mem.span(name), "Dark") != null;
+            if (self.dark != dark) {
+                self.dark = dark;
+                const color: raster.Color = if (dark) .{ .red = 1, .green = 1, .blue = 1 } else .{ .red = 0, .green = 0, .blue = 0, .alpha = 0.85 };
+                for (&self.widgets) |*w| {
+                    w.view.setForeground(color);
+                    w.dirty = true;
+                }
+            }
+        }
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
         if (self.monitor.sample(arena.allocator(), self.io)) |update| {
@@ -191,19 +202,6 @@ const App = struct {
         for (&self.widgets) |*w| if (w.dirty) self.render(w);
     }
 
-    fn followAppearance(self: *App) void {
-        const appearance = send(Id, self.widgets[0].button(), "effectiveAppearance", .{});
-        const name = send(?[*:0]const u8, send(Id, appearance, "name", .{}), "UTF8String", .{}) orelse return;
-        const dark = std.mem.indexOf(u8, std.mem.span(name), "Dark") != null;
-        if (self.dark == dark) return;
-        self.dark = dark;
-        const color: raster.Color = if (dark) .{ .red = 1, .green = 1, .blue = 1 } else .{ .red = 0, .green = 0, .blue = 0, .alpha = 0.85 };
-        for (&self.widgets) |*w| {
-            w.view.setForeground(color);
-            w.dirty = true;
-        }
-    }
-
     fn buffer(self: *App, width: u32, height: u32) ?raster.Buffer {
         const pixel_width = width * self.scale;
         const pixel_height = height * self.scale;
@@ -222,7 +220,21 @@ const App = struct {
         w.view.paint(target);
         self.dump(w.source(), target, w.lines.items);
         send(void, w.button(), "setImage:", .{image(target, self.scale)});
-        if (w.menu != null) self.fillMenu(w);
+        if (w.menu != null) {
+            send(void, w.menu, "removeAllItems", .{});
+            for (w.lines.items) |line| {
+                if (line.len == 0) continue;
+                const title = self.allocator.dupeSentinel(u8, std.mem.trim(u8, line, " "), 0) catch null;
+                defer if (title) |z| self.allocator.free(z);
+                const entry = send(Id, send(Id, class("NSMenuItem"), "alloc", .{}), "initWithTitle:action:keyEquivalent:", .{ string(title orelse ""), @as(Sel, null), string("") });
+                send(void, w.menu, "addItem:", .{entry});
+                send(void, entry, "release", .{});
+            }
+            send(void, w.menu, "addItem:", .{send(Id, class("NSMenuItem"), "separatorItem", .{})});
+            const quit = send(Id, send(Id, class("NSMenuItem"), "alloc", .{}), "initWithTitle:action:keyEquivalent:", .{ string("Quit"), sel_registerName("terminate:"), string("q") });
+            send(void, w.menu, "addItem:", .{quit});
+            send(void, quit, "release", .{});
+        }
     }
 
     fn dump(self: *App, name: []const u8, pixels: raster.Buffer, lines: []const []const u8) void {
@@ -242,22 +254,6 @@ const App = struct {
         const text_path = std.fmt.allocPrint(self.allocator, "{s}/{s}.txt", .{ dir, name }) catch return;
         defer self.allocator.free(text_path);
         std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = text_path, .data = text }) catch {};
-    }
-
-    fn fillMenu(self: *App, w: *Widget) void {
-        send(void, w.menu, "removeAllItems", .{});
-        for (w.lines.items) |line| {
-            if (line.len == 0) continue;
-            const title = self.allocator.dupeSentinel(u8, std.mem.trim(u8, line, " "), 0) catch null;
-            defer if (title) |z| self.allocator.free(z);
-            const entry = send(Id, send(Id, class("NSMenuItem"), "alloc", .{}), "initWithTitle:action:keyEquivalent:", .{ string(title orelse ""), @as(Sel, null), string("") });
-            send(void, w.menu, "addItem:", .{entry});
-            send(void, entry, "release", .{});
-        }
-        send(void, w.menu, "addItem:", .{send(Id, class("NSMenuItem"), "separatorItem", .{})});
-        const quit = send(Id, send(Id, class("NSMenuItem"), "alloc", .{}), "initWithTitle:action:keyEquivalent:", .{ string("Quit"), sel_registerName("terminate:"), string("q") });
-        send(void, w.menu, "addItem:", .{quit});
-        send(void, quit, "release", .{});
     }
 
     fn openPopup(self: *App) ?*Widget {

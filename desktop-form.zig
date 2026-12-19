@@ -462,9 +462,6 @@ pub const Form = struct {
         if (axis == 0) if (self.scrolled) |callback| callback(self.context, delta * 3);
     }
     fn draw(self: *Form, target: wire.Pixels) void {
-        self.paintWindow(target) catch return self.close();
-    }
-    fn paintWindow(self: *Form, target: wire.Pixels) !void {
         const surface = self.window.surface orelse return;
         const scale = surface.output.scale;
         const width = target.width / scale;
@@ -476,7 +473,9 @@ pub const Form = struct {
             self.width = width;
         }
         self.relayout();
-        if (self.painter) |painter| try painter(self, target, scale) else @memset(target.pixels, 0xff222226);
+        if (self.painter) |painter| {
+            painter(self, target, scale) catch return self.close();
+        } else @memset(target.pixels, 0xff222226);
     }
 };
 

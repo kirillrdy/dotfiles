@@ -1081,13 +1081,6 @@ pub const Connection = struct {
         for (self.names.items) |watch| if (std.mem.eql(u8, watch.name, name)) return watch.owner;
         return null;
     }
-    fn senderMatches(self: *const Connection, filter: ?[]const u8, sender: ?[]const u8) bool {
-        const expected = filter orelse return true;
-        const actual = sender orelse return false;
-        if (!isWellKnown(expected)) return std.mem.eql(u8, expected, actual);
-        const owner = self.ownerOf(expected) orelse return false;
-        return std.mem.eql(u8, owner, actual);
-    }
 
     pub fn register(self: *Connection, path: []const u8, interface: []const u8, handler: MessageHandler, context: ?*anyopaque) Error!u32 {
         self.next_id += 1;
@@ -1123,17 +1116,6 @@ pub const Connection = struct {
             if (std.mem.eql(u8, item.path, path) and std.mem.eql(u8, item.interface, interface)) return item;
         }
         return null;
-    }
-    fn collectProperties(item: *const Export, arena: std.mem.Allocator) Error!Properties {
-        const info = item.info orelse return .{ .entries = &.{} };
-        const get = item.get orelse return .{ .entries = &.{} };
-        var entries: std.ArrayList(Dict([]const u8, Value).Entry) = .empty;
-        for (info.properties) |property| {
-            if (!property.readable) continue;
-            const value = get(item.context, item.path, item.interface, property.name, arena) orelse continue;
-            try entries.append(arena, .{ .key = property.name, .value = value });
-        }
-        return .{ .entries = entries.items };
     }
     pub fn unregister(self: *Connection, id: u32) void {
         for (self.exports.items, 0..) |item, i| if (item.id == id) {
@@ -1251,7 +1233,15 @@ pub const Connection = struct {
                 const rest = self.in.items[scanned..];
                 const length = (messageLength(rest) catch return error.InvalidMessage) orelse break;
                 if (rest.len < length) break;
-                if (try isReplyTo(self.allocator, rest[0..length], serial)) {
+                const bytes = rest[0..length];
+                var is_reply = false;
+                if (bytes[1] == 2 or bytes[1] == 3) {
+                    var arena: std.heap.ArenaAllocator = .init(self.allocator);
+                    defer arena.deinit();
+                    const message = parse(arena.allocator(), bytes, null) catch return error.InvalidMessage;
+                    is_reply = message.reply_serial == serial;
+                }
+                if (is_reply) {
                     const owned = (try self.take(scanned)).?;
                     return owned;
                 }
@@ -1302,7 +1292,13 @@ pub const Connection = struct {
                 const arg0: ?[]const u8 = if (message.signature.len == 0 or (message.signature[0] != 's' and message.signature[0] != 'o')) null else arg0_reader.string() catch null;
                 for (self.subscriptions.items) |item| {
                     if (count == ids.len) break;
-                    if (!self.senderMatches(item.sender, message.sender) or !matches(item.interface, message.interface) or !matches(item.member, message.member) or !matches(item.path, message.path) or !matches(item.arg0, arg0)) continue;
+                    var sender_ok = item.sender == null;
+                    if (item.sender) |expected| if (message.sender) |actual| {
+                        // A well-known name matches whichever unique name owns it.
+                        const owner = if (isWellKnown(expected)) self.ownerOf(expected) else expected;
+                        sender_ok = owner != null and std.mem.eql(u8, owner.?, actual);
+                    };
+                    if (!sender_ok or !matches(item.interface, message.interface) or !matches(item.member, message.member) or !matches(item.path, message.path) or !matches(item.arg0, arg0)) continue;
                     ids[count] = item.id;
                     count += 1;
                 }
@@ -1358,7 +1354,13 @@ pub const Connection = struct {
         if (std.mem.eql(u8, member, "GetAll")) {
             const args = message.read(struct { []const u8 }) catch return self.replyError(message, invalid, "Expected (s)");
             const item = self.findExport(path, args[0]) orelse return self.replyErrorFormat(message, invalid, "No such interface “{s}”", .{args[0]});
-            return self.reply(message, .{try collectProperties(item, message.arena)});
+            var entries: std.ArrayList(Dict([]const u8, Value).Entry) = .empty;
+            if (item.info) |info| if (item.get) |get| for (info.properties) |property| {
+                if (!property.readable) continue;
+                const value = get(item.context, item.path, item.interface, property.name, message.arena) orelse continue;
+                try entries.append(message.arena, .{ .key = property.name, .value = value });
+            };
+            return self.reply(message, .{Properties{ .entries = entries.items }});
         }
         if (std.mem.eql(u8, member, "Get")) {
             const args = message.read(struct { []const u8, []const u8 }) catch return self.replyError(message, invalid, "Expected (ss)");
@@ -1444,14 +1446,6 @@ pub const Connection = struct {
         while (self.pending.pop()) |item| item.handler(item.context, .{ .failed = .{ .name = "org.freedesktop.DBus.Error.Disconnected", .text = "Connection closed" } });
     }
 };
-
-fn isReplyTo(allocator: std.mem.Allocator, bytes: []const u8, serial: u32) !bool {
-    if (bytes[1] != 2 and bytes[1] != 3) return false;
-    var arena: std.heap.ArenaAllocator = .init(allocator);
-    defer arena.deinit();
-    const message = parse(arena.allocator(), bytes, null) catch return error.InvalidMessage;
-    return message.reply_serial == serial;
-}
 
 fn connectEntry(io: std.Io, entry: []const u8) !i32 {
     if (!std.mem.startsWith(u8, entry, "unix:")) return error.Unsupported;

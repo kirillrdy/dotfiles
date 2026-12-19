@@ -342,7 +342,19 @@ pub const Keymap = struct {
                     const paren = indexOfPunct(predicate, '(');
                     if (paren) |p| {
                         if (p == 0 or p + 2 > predicate.len or !isPunct(predicate[predicate.len - 1], ')')) return error.InvalidKeymap;
-                        interp.match = try matchName(predicate[0].text);
+                        const match_name = predicate[0].text;
+                        interp.match = if (std.ascii.eqlIgnoreCase(match_name, "NoneOf"))
+                            .none
+                        else if (std.ascii.eqlIgnoreCase(match_name, "AnyOfOrNone"))
+                            .any_or_none
+                        else if (std.ascii.eqlIgnoreCase(match_name, "AnyOf"))
+                            .any
+                        else if (std.ascii.eqlIgnoreCase(match_name, "AllOf"))
+                            .all
+                        else if (std.ascii.eqlIgnoreCase(match_name, "Exactly"))
+                            .exactly
+                        else
+                            return error.InvalidKeymap;
                         interp.mods = try self.modMask(predicate[p + 1 .. predicate.len - 1]);
                     } else {
                         interp.match = .exactly;
@@ -374,14 +386,6 @@ pub const Keymap = struct {
         }
     }
 
-    fn matchName(name: []const u8) !Match {
-        if (std.ascii.eqlIgnoreCase(name, "NoneOf")) return .none;
-        if (std.ascii.eqlIgnoreCase(name, "AnyOfOrNone")) return .any_or_none;
-        if (std.ascii.eqlIgnoreCase(name, "AnyOf")) return .any;
-        if (std.ascii.eqlIgnoreCase(name, "AllOf")) return .all;
-        if (std.ascii.eqlIgnoreCase(name, "Exactly")) return .exactly;
-        return error.InvalidKeymap;
-    }
     fn boolean(value: []const Token) !bool {
         if (value.len != 1) return error.InvalidKeymap;
         for ([_][]const u8{ "true", "yes", "on" }) |word| if (std.ascii.eqlIgnoreCase(value[0].text, word)) return true;
@@ -505,38 +509,6 @@ pub const Keymap = struct {
         return null;
     }
 
-    fn automaticType(g: *const Group) []const u8 {
-        const width = g.levels.items.len;
-        if (width <= 1) return "ONE_LEVEL";
-        const sym = struct {
-            fn at(list: []const []const u32, i: usize) u32 {
-                return if (i < list.len and list[i].len > 0) list[i][0] else NoSymbol;
-            }
-        }.at;
-        const items = g.levels.items;
-        const alphabetic = isLower(sym(items, 0)) and isUpper(sym(items, 1));
-        const keypad = isKeypad(sym(items, 0)) or isKeypad(sym(items, 1));
-        if (width == 2) return if (alphabetic) "ALPHABETIC" else if (keypad) "KEYPAD" else "TWO_LEVEL";
-        if (alphabetic) return if (isLower(sym(items, 2)) and isUpper(sym(items, 3))) "FOUR_LEVEL_ALPHABETIC" else "FOUR_LEVEL_SEMIALPHABETIC";
-        return if (keypad) "FOUR_LEVEL_KEYPAD" else "FOUR_LEVEL";
-    }
-
-    fn findInterpret(self: *const Keymap, key: *const Key, sym: u32, level_index: usize) ?*const Interpret {
-        for (self.interprets.items) |*interp| {
-            if (interp.keysym != sym and interp.keysym != NoSymbol) continue;
-            const mods = if (interp.level_one and level_index != 0) 0 else key.modmap;
-            const found = switch (interp.match) {
-                .none => interp.mods & mods == 0,
-                .any_or_none => mods == 0 or interp.mods & mods != 0,
-                .any => interp.mods & mods != 0,
-                .all => interp.mods & mods == interp.mods,
-                .exactly => interp.mods == mods,
-            };
-            if (found) return interp;
-        }
-        return null;
-    }
-
     fn resolve(self: *const Keymap, mods: u32) u32 {
         var mask = mods & 0xff;
         var rest = mods & ~@as(u32, 0xff);
@@ -548,13 +520,39 @@ pub const Keymap = struct {
         for (self.keys) |*key| {
             if (!key.defined) continue;
             for (key.groups.items) |*g| {
-                const name = g.type_name orelse automaticType(g);
+                // Without a declared type, pick one from the first levels' symbols.
+                const sym = struct {
+                    fn at(list: []const []const u32, i: usize) u32 {
+                        return if (i < list.len and list[i].len > 0) list[i][0] else NoSymbol;
+                    }
+                }.at;
+                const items = g.levels.items;
+                const alphabetic = isLower(sym(items, 0)) and isUpper(sym(items, 1));
+                const keypad = isKeypad(sym(items, 0)) or isKeypad(sym(items, 1));
+                const name: []const u8 = g.type_name orelse if (items.len <= 1)
+                    "ONE_LEVEL"
+                else if (items.len == 2)
+                    (if (alphabetic) "ALPHABETIC" else if (keypad) "KEYPAD" else "TWO_LEVEL")
+                else if (alphabetic)
+                    (if (isLower(sym(items, 2)) and isUpper(sym(items, 3))) "FOUR_LEVEL_ALPHABETIC" else "FOUR_LEVEL_SEMIALPHABETIC")
+                else if (keypad) "FOUR_LEVEL_KEYPAD" else "FOUR_LEVEL";
                 g.type = self.findType(name) orelse self.findType("ONE_LEVEL") orelse return error.InvalidKeymap;
             }
             var vmodmap = key.vmods;
             for (key.groups.items, 0..) |g, group_index| for (g.levels.items, 0..) |syms, level_index| {
                 for (syms) |sym| {
-                    const interp = self.findInterpret(key, sym, level_index);
+                    const interp: ?*const Interpret = for (self.interprets.items) |*candidate| {
+                        if (candidate.keysym != sym and candidate.keysym != NoSymbol) continue;
+                        const mods = if (candidate.level_one and level_index != 0) 0 else key.modmap;
+                        const found = switch (candidate.match) {
+                            .none => candidate.mods & mods == 0,
+                            .any_or_none => mods == 0 or candidate.mods & mods != 0,
+                            .any => candidate.mods & mods != 0,
+                            .all => candidate.mods & mods == candidate.mods,
+                            .exactly => candidate.mods == mods,
+                        };
+                        if (found) break candidate;
+                    } else null;
                     const repeat = if (interp) |i| i.repeat else true;
                     if (group_index == 0 and level_index == 0 and !key.explicit_repeat and repeat) key.repeats = true;
                     if (interp) |i| if ((group_index == 0 and level_index == 0) or !i.level_one) {
@@ -768,7 +766,12 @@ pub const ComposeTable = struct {
                 _ = self.readFile(path, context, depth + 1);
                 continue;
             }
-            const colon = colonOutsideString(line) orelse continue;
+            var quoted = false;
+            const colon_index: ?usize = for (line, 0..) |c, i| {
+                if (c == '"') quoted = !quoted;
+                if (c == ':' and !quoted) break i;
+            } else null;
+            const colon = colon_index orelse continue;
             var sequence: [16]u32 = undefined;
             var count: usize = 0;
             var lhs = line[0..colon];
@@ -804,15 +807,6 @@ pub const ComposeTable = struct {
             if (!std.unicode.utf8ValidateSlice(text)) continue;
             try self.add(sequence[0..count], text, result);
         }
-    }
-
-    fn colonOutsideString(line: []const u8) ?usize {
-        var quoted = false;
-        for (line, 0..) |c, i| {
-            if (c == '"') quoted = !quoted;
-            if (c == ':' and !quoted) return i;
-        }
-        return null;
     }
 
     fn unescape(allocator: std.mem.Allocator, line: []const u8) !?struct { text: []const u8, rest: []const u8 } {

@@ -146,31 +146,27 @@ fn destroy(m: *Module) void {
     m.usage.deinit(m.allocator);
     m.allocator.destroy(m);
 }
-pub fn apply_power_state(m: *Module, state: power_backend.State) void {
+pub fn update_power(m: *Module) void {
+    const state = power_backend.inspect(m.allocator, m.io);
     if (m.quick) |controls| {
         controls.setPowerState(state);
         const available = state.available[0] or state.available[1] or state.available[2];
         if (!available) controls.setMessage("Power profiles unavailable") else if (std.mem.eql(u8, controls.view.model.message.slice(), "Power profiles unavailable")) controls.setMessage("");
     }
 }
-pub fn update_power(m: *Module) void {
-    apply_power_state(m, power_backend.inspect(m.allocator, m.io));
-}
 pub fn native_profile_selected(self: *Module, index: usize) void {
     const profiles = comptime std.meta.tags(power_backend.Profile);
-    if (index < profiles.len) select_power(self, profiles[index]);
-}
-fn select_power(m: *Module, profile: power_backend.Profile) void {
-    if (m.dead) return;
-    const controls = m.quick orelse return;
-    if (power_backend.set(m.allocator, m.io, profile)) {
+    if (index >= profiles.len or self.dead) return;
+    const controls = self.quick orelse return;
+    const profile = profiles[index];
+    if (power_backend.set(self.allocator, self.io, profile)) {
         controls.setMessage("");
     } else |err| {
         std.log.err("power profile {s}: {s}", .{ @tagName(profile), @errorName(err) });
         var buffer: [128]u8 = undefined;
         controls.setMessage(std.fmt.bufPrint(&buffer, "Could not change the power profile ({s})", .{@errorName(err)}) catch "Could not change the power profile");
     }
-    update_power(m);
+    update_power(self);
 }
 fn update_clock(m: *Module) bool {
     var buffer: [64]u8 = undefined;

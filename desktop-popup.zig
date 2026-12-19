@@ -143,7 +143,18 @@ pub const Host = struct {
             const now = outward(destination, target.width, target.height);
             raster.fill(target, enclose(surface.swapDrawn(now), now), 0, .source);
         }
-        if (self.partial and copyAligned(target, self.pixels.items, width, height, destination)) {} else try raster.blit(target, .{ .pixels = std.mem.sliceAsBytes(self.pixels.items), .width = width, .height = height, .stride = width * 4, .format = .argb }, destination, null);
+        const w: f64 = @floatFromInt(width);
+        const h: f64 = @floatFromInt(height);
+        const aligned = self.partial and destination.width == w and destination.height == h and
+            destination.x == @floor(destination.x) and destination.y == @floor(destination.y) and
+            !(destination.x < 0 or destination.y < 0) and
+            !(destination.x + w > @as(f64, @floatFromInt(target.width)) or destination.y + h > @as(f64, @floatFromInt(target.height))) and
+            self.pixels.items.len >= @as(usize, width) * height;
+        if (aligned) {
+            const x: usize = @intFromFloat(destination.x);
+            const y: usize = @intFromFloat(destination.y);
+            for (0..height) |row| @memcpy(target.pixels[(y + row) * target.width + x ..][0..width], self.pixels.items[row * width ..][0..width]);
+        } else try raster.blit(target, .{ .pixels = std.mem.sliceAsBytes(self.pixels.items), .width = width, .height = height, .stride = width * 4, .format = .argb }, destination, null);
         if (self.partial) {
             if (self.committed) |previous| if (self.committed_scale == factor) {
                 const logical = enclose(outward(previous, std.math.maxInt(u32), std.math.maxInt(u32)), outward(self.rect, std.math.maxInt(u32), std.math.maxInt(u32)));
@@ -178,19 +189,6 @@ fn outward(rect: raster.Rect, width: u32, height: u32) raster.Region {
     const x1 = std.math.clamp(@ceil(rect.x + rect.width), x0, w);
     const y1 = std.math.clamp(@ceil(rect.y + rect.height), y0, h);
     return .{ .x = @intFromFloat(x0), .y = @intFromFloat(y0), .width = @intFromFloat(x1 - x0), .height = @intFromFloat(y1 - y0) };
-}
-fn copyAligned(target: wire.Pixels, source: []const u32, width: u32, height: u32, destination: raster.Rect) bool {
-    const w: f64 = @floatFromInt(width);
-    const h: f64 = @floatFromInt(height);
-    if (destination.width != w or destination.height != h) return false;
-    if (destination.x != @floor(destination.x) or destination.y != @floor(destination.y)) return false;
-    if (destination.x < 0 or destination.y < 0) return false;
-    if (destination.x + w > @as(f64, @floatFromInt(target.width)) or destination.y + h > @as(f64, @floatFromInt(target.height))) return false;
-    if (source.len < @as(usize, width) * height) return false;
-    const x: usize = @intFromFloat(destination.x);
-    const y: usize = @intFromFloat(destination.y);
-    for (0..height) |row| @memcpy(target.pixels[(y + row) * target.width + x ..][0..width], source[row * width ..][0..width]);
-    return true;
 }
 fn enclose(a: raster.Region, b: raster.Region) raster.Region {
     if (a.width == 0 or a.height == 0) return b;

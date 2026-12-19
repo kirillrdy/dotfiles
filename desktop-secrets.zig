@@ -358,20 +358,6 @@ const Server = struct {
         self.bus.emitTo(o.owner, o.path, iface(.prompt), "Completed", .{ dismissed, result }) catch {};
         self.remove(o);
     }
-    fn showPrompt(self: *Server, o: *Object) !void {
-        if (o.started) return error.InvalidArgs;
-        if (self.screen_locked or self.sleeping) return error.IsLocked;
-        o.started = true;
-        const creating = self.vault.saved == null;
-        const dialog = try Dialog.create(self.allocator, self.io, self.environ, self.loop, self.resources, .password, if (creating) "Choose a password for your new password vault." else "Enter your password to unlock saved passwords.", .{
-            .title = if (creating) "Create Password Vault" else "Unlock Passwords",
-            .role = "desktop-secrets",
-            .accept = if (creating) "Create" else "Unlock",
-            .confirmation = creating,
-        });
-        o.dialog = dialog;
-        dialog.onResponse(o, promptResponse);
-    }
     fn method(self: *Server, o: *Object, owner: []const u8, verb: []const u8, message: *const dbus.Message, allocator: std.mem.Allocator) !void {
         const bus = self.bus;
         if (o.owner.len != 0 and !std.mem.eql(u8, o.owner, owner)) return error.AccessDenied;
@@ -399,12 +385,23 @@ const Server = struct {
                 self.complete(o, true, .{ .string = "" });
                 return;
             }
-            self.showPrompt(o) catch {
-                try bus.reply(message, .{});
-                self.complete(o, true, .{ .string = "" });
-                return;
-            };
-            return bus.reply(message, .{});
+            if (!o.started and !self.screen_locked and !self.sleeping) {
+                o.started = true;
+                const creating = self.vault.saved == null;
+                if (Dialog.create(self.allocator, self.io, self.environ, self.loop, self.resources, .password, if (creating) "Choose a password for your new password vault." else "Enter your password to unlock saved passwords.", .{
+                    .title = if (creating) "Create Password Vault" else "Unlock Passwords",
+                    .role = "desktop-secrets",
+                    .accept = if (creating) "Create" else "Unlock",
+                    .confirmation = creating,
+                })) |dialog| {
+                    o.dialog = dialog;
+                    dialog.onResponse(o, promptResponse);
+                    return bus.reply(message, .{});
+                } else |_| {}
+            }
+            try bus.reply(message, .{});
+            self.complete(o, true, .{ .string = "" });
+            return;
         }
         if (std.mem.eql(u8, verb, "OpenSession")) {
             var count: usize = 0;

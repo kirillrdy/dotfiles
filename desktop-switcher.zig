@@ -218,21 +218,6 @@ fn clearPreviewLabels(self: *Switcher, allocator: std.mem.Allocator) void {
     self.preview_mask_width = 0;
     self.preview_mask_scale = 0;
 }
-fn preparePreviewLabels(self: *Switcher, allocator: std.mem.Allocator, items: *const PreviewList, scale: u32) void {
-    var hash = std.hash.Wyhash.init(items.len);
-    for (items.items[0..items.len]) |idx| {
-        const title = std.mem.sliceTo(&self.latest.items[idx].title, 0);
-        hash.update(title);
-        hash.update(&.{0});
-    }
-    const digest = hash.final();
-    if (self.preview_hash == digest and self.preview_mask_width == self.preview_width + 4 and self.preview_mask_scale == scale) return;
-    clearPreviewLabels(self, allocator);
-    for (items.items[0..items.len], 0..) |idx, i| self.preview_masks[i] = makeLabel(self, allocator, std.mem.sliceTo(&self.latest.items[idx].title, 0), self.preview_width + 4, scale) catch null;
-    self.preview_hash = digest;
-    self.preview_mask_width = self.preview_width + 4;
-    self.preview_mask_scale = scale;
-}
 fn panel(canvas: raster.Canvas) void {
     const width = @as(f64, @floatFromInt(canvas.target.width)) / canvas.scale;
     const height = @as(f64, @floatFromInt(canvas.target.height)) / canvas.scale;
@@ -288,7 +273,21 @@ fn showPreviews(self: *Switcher) !void {
     const app_height = self.icon_size + 57;
     const panel_y = @divTrunc(screen_height - app_height, 2) + app_height + 24;
     self.preview_height = @min(256, @max(48, screen_height - panel_y - 26 - 16 - 6 - 19));
-    preparePreviewLabels(self, allocator, &items, output.scale);
+    var hash = std.hash.Wyhash.init(items.len);
+    for (items.items[0..items.len]) |idx| {
+        const title = std.mem.sliceTo(&self.latest.items[idx].title, 0);
+        hash.update(title);
+        hash.update(&.{0});
+    }
+    const digest = hash.final();
+    const scale = output.scale;
+    if (self.preview_hash != digest or self.preview_mask_width != self.preview_width + 4 or self.preview_mask_scale != scale) {
+        clearPreviewLabels(self, allocator);
+        for (items.items[0..items.len], 0..) |idx, i| self.preview_masks[i] = makeLabel(self, allocator, std.mem.sliceTo(&self.latest.items[idx].title, 0), self.preview_width + 4, scale) catch null;
+        self.preview_hash = digest;
+        self.preview_mask_width = self.preview_width + 4;
+        self.preview_mask_scale = scale;
+    }
     self.previews = items;
     var active_index: i32 = 0;
     for (self.displayed.items[0..self.displayed.len], 0..) |item, i| if (item.selected) {
