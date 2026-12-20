@@ -150,21 +150,25 @@ pub const Form = struct {
         self.items.shrinkRetainingCapacity(count);
         self.relayout();
     }
-    pub fn setText(self: *Form, id: usize, value: []const u8) !void {
+    /// Replaces a label's text.
+    pub fn setTitle(self: *Form, id: usize, value: []const u8) void {
         const field = self.get(id);
-        if (field.entry) |entry| {
-            if (std.mem.eql(u8, entry.buffer.value(), value)) return;
-            if (value.len > input.Buffer.capacity or !std.unicode.utf8ValidateSlice(value) or std.mem.indexOfAny(u8, value, "\r\n") != null) return error.InvalidText;
-            self.updating = true;
-            defer self.updating = false;
-            entry.clear();
-            try entry.insert(value);
-        } else {
-            const copy = try self.allocator.dupe(u8, value);
-            self.allocator.free(field.title);
-            field.title = copy;
-            field.invalidate();
-        }
+        std.debug.assert(field.entry == null);
+        const copy = self.allocator.dupe(u8, value) catch |err| oom(err);
+        self.allocator.free(field.title);
+        field.title = copy;
+        field.invalidate();
+        self.redraw();
+    }
+    /// Replaces an entry's text without reporting an edit. Setting "" never fails.
+    pub fn setValue(self: *Form, id: usize, value: []const u8) error{InvalidText}!void {
+        const entry = self.get(id).entry.?;
+        if (std.mem.eql(u8, entry.buffer.value(), value)) return;
+        if (value.len > input.Buffer.capacity or !std.unicode.utf8ValidateSlice(value) or std.mem.indexOfAny(u8, value, "\x00\r\n") != null) return error.InvalidText;
+        self.updating = true;
+        defer self.updating = false;
+        entry.clear();
+        entry.insert(value) catch unreachable; // validated above, into an empty buffer
         self.redraw();
     }
     pub fn setChecked(self: *Form, id: usize, checked: bool) void {
@@ -505,8 +509,8 @@ test "integration: native forms preserve selections, isolate passwords and navig
     const toggle = try form.add(.toggle, "Hidden network", false);
     const button = try form.add(.button, "Connect", false);
     form.get(toggle).bounds = .{ .x = 24, .y = 100, .width = 200, .height = 40 };
-    try form.setText(name, "Cafe 東京");
-    try form.setText(secret, "private-secret");
+    try form.setValue(name, "Cafe 東京");
+    try form.setValue(secret, "private-secret");
     try form.setOptions(choice, &.{ .{ .id = "/one", .label = "First" }, .{ .id = "/two", .label = "Second" } });
     try std.testing.expect(form.select(choice, "/two"));
     try form.setOptions(choice, &.{ .{ .id = "/two", .label = "Renamed" }, .{ .id = "/one", .label = "First" } });
@@ -520,7 +524,7 @@ test "integration: native forms preserve selections, isolate passwords and navig
     form.focusItem(secret);
     try std.testing.expect(form.handleKey('a', keyboard.control));
     try std.testing.expect(form.handleKey('c', keyboard.control));
-    try form.setText(name, "");
+    try form.setValue(name, "");
     form.focusItem(name);
     try std.testing.expect(form.handleKey('v', keyboard.control));
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;

@@ -367,7 +367,7 @@ pub const Dialog = struct {
         self.view.hidden = try ui.add(.toggle, "Show hidden files", false);
         if (kind == .save) {
             self.view.name = try ui.add(.entry, "File name", false);
-            if (try Options.string(options, "current_name")) |name| try ui.setText(self.view.name.?, name);
+            if (try Options.string(options, "current_name")) |name| try ui.setValue(self.view.name.?, name);
         }
         try self.configureFilters();
         try self.configureChoices(kind == .open and !self.directory);
@@ -420,7 +420,7 @@ pub const Dialog = struct {
             if (file) |value| {
                 const path = try bytes(value, false);
                 initial = std.fs.path.dirname(path) orelse "/";
-                try ui.setText(self.view.name.?, std.fs.path.basename(path));
+                try ui.setValue(self.view.name.?, std.fs.path.basename(path));
             }
         }
         if (kind == .save_files) {
@@ -472,7 +472,11 @@ pub const Dialog = struct {
         const allocator = self.allocator;
         const filename = try std.fmt.allocPrint(allocator, "{s}/gtk-3.0/bookmarks", .{self.window.resources.dirs().config});
         defer allocator.free(filename);
-        const contents = disk.readFile(allocator, self.window.io, filename, 1 << 20) catch return;
+        // A missing or unreadable bookmarks file only leaves the bookmarks out.
+        const contents = disk.readFile(allocator, self.window.io, filename, 1 << 20) catch |err| switch (err) {
+            error.OutOfMemory => |e| oom(e),
+            else => return,
+        };
         defer allocator.free(contents);
         var lines = std.mem.splitScalar(u8, contents, '\n');
         while (lines.next()) |line| {
@@ -495,7 +499,7 @@ pub const Dialog = struct {
     }
     pub fn scrollBy(self: *Dialog, delta: f64) void {
         self.view.offset = std.math.clamp(self.view.offset + delta, 0, self.view.maxOffset());
-        self.renderRows() catch self.message("Unable to display files.");
+        self.renderRows();
     }
     fn activated(self: *Dialog, id: usize) void {
         for (self.rows.items) |row| if (row.item == id) return self.openEntry(row.entry);
@@ -621,17 +625,19 @@ pub const Dialog = struct {
         if (readonly) self.read_only = try self.ui.add(.toggle, "Open files read-only", false);
     }
     fn message(self: *Dialog, value: []const u8) void {
-        self.ui.setText(self.view.message, value) catch {};
+        self.ui.setTitle(self.view.message, value);
     }
-    pub fn navigate(self: *Dialog, path: []const u8) !void {
+    pub fn navigate(self: *Dialog, path: []const u8) error{InvalidFileName}!void {
         if (!std.fs.path.isAbsolute(path) or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidFileName;
         // History owns every folder; navigating through history reuses its entry.
-        const copy = if (self.history_navigation) path else try self.allocator.dupe(u8, path);
-        errdefer if (!self.history_navigation) self.allocator.free(copy);
-        try self.ui.setText(self.view.path, if (std.unicode.utf8ValidateSlice(copy)) copy else "");
-        try self.ui.setText(self.view.query, "");
-        if (!self.history_navigation) try self.history.ensureUnusedCapacity(self.allocator, 1);
-        const scan = try files.Scan.start(self.allocator, self.window.io, self.window.loop, self.window.resources, copy, self);
+        const copy = if (self.history_navigation) path else self.allocator.dupe(u8, path) catch |err| oom(err);
+        // The location entry cannot show every path, such as one with a newline.
+        self.ui.setValue(self.view.path, copy) catch {
+            self.ui.setValue(self.view.path, "") catch unreachable;
+        };
+        self.ui.setValue(self.view.query, "") catch unreachable;
+        if (!self.history_navigation) self.history.ensureUnusedCapacity(self.allocator, 1) catch |err| oom(err);
+        const scan = files.Scan.start(self.allocator, self.window.io, self.window.loop, self.window.resources, copy, self) catch |err| oom(err);
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
         self.pending_count += 1;
@@ -693,9 +699,7 @@ pub const Dialog = struct {
             };
             self.initial_file.clearRetainingCapacity();
         }
-        self.rebuildRows() catch {
-            self.message("Unable to display files.");
-        };
+        self.rebuildRows();
         if (self.accept_after_scan) {
             self.accept_after_scan = false;
             self.accept();
@@ -708,15 +712,15 @@ pub const Dialog = struct {
         if (std.ascii.findIgnoreCase(entry.label, query) == null) return false;
         return files.matches(entry, if (self.currentFilter()) |filter| filter.rules else &.{}, self.window.resources.mimeDatabase());
     }
-    fn rebuildRows(self: *Dialog) !void {
+    fn rebuildRows(self: *Dialog) void {
         self.visible_entries.clearRetainingCapacity();
         if (self.listing) |listing| for (listing.entries.items, 0..) |entry, i| {
-            if (self.visible(entry)) try self.visible_entries.append(self.allocator, i);
+            if (self.visible(entry)) self.visible_entries.append(self.allocator, i) catch |err| oom(err);
         };
         self.view.count = self.visible_entries.items.len;
-        try self.renderRows();
+        self.renderRows();
     }
-    fn renderRows(self: *Dialog) !void {
+    fn renderRows(self: *Dialog) void {
         self.view.rows = &.{};
         self.rows.clearRetainingCapacity();
         self.ui.updating = true;
@@ -731,7 +735,7 @@ pub const Dialog = struct {
         const last = @min(first + window_items, self.visible_entries.items.len);
         for (self.visible_entries.items[first..last], first..) |index, ordinal| {
             const entry = listing.entries.items[index];
-            const id = try self.ui.add(.toggle, entry.label, false);
+            const id = self.ui.add(.toggle, entry.label, false) catch |err| oom(@errorCast(err)); // only entries can fail otherwise
             self.ui.setChecked(id, entry.selected);
             const extension = std.fs.path.extension(entry.name);
             const icon: []const u8 = if (entry.directory)
@@ -753,7 +757,7 @@ pub const Dialog = struct {
                     "text-x-generic"
             else
                 "text-x-generic";
-            try self.rows.append(self.allocator, .{ .item = id, .entry = index, .ordinal = ordinal, .icon = icon, .size = entry.size, .modified = entry.modified, .directory = entry.directory });
+            self.rows.append(self.allocator, .{ .item = id, .entry = index, .ordinal = ordinal, .icon = icon, .size = entry.size, .modified = entry.modified, .directory = entry.directory }) catch |err| oom(err);
         }
         self.syncAccept();
         self.message("");
@@ -786,22 +790,26 @@ pub const Dialog = struct {
             self.ui.focusItem(self.view.path);
             self.ui.get(self.view.path).entry.?.buffer.selectAll();
         } else if (id == self.view.back or id == self.view.forward) {
+            const previous = self.history_index;
             if (id == self.view.back and self.history_index > 0) self.history_index -= 1 else if (id == self.view.forward and self.history_index + 1 < self.history.items.len) self.history_index += 1 else return;
             self.history_navigation = true;
             defer self.history_navigation = false;
-            self.navigate(self.history.items[self.history_index]) catch {};
+            self.navigate(self.history.items[self.history_index]) catch {
+                self.history_index = previous;
+                self.message("Unable to open folder.");
+            };
         } else if (id == self.view.toggle_view) {
             self.view.grid = !self.view.grid;
             self.view.offset = 0;
             self.ui.relayout();
-            self.renderRows() catch {};
+            self.renderRows();
         } else if (id == self.view.search or id == self.view.folder_search) {
             self.view.searching = !self.view.searching;
             self.view.editing_location = false;
-            if (!self.view.searching) self.ui.setText(self.view.query, "") catch {};
+            if (!self.view.searching) self.ui.setValue(self.view.query, "") catch unreachable;
             self.ui.relayout();
             if (self.view.searching) self.ui.focusItem(self.view.query);
-            self.rebuildRows() catch {};
+            self.rebuildRows();
         } else if (id == self.view.menu or id == self.view.options) {
             if (id == self.view.menu) self.view.menu_open = !self.view.menu_open else self.view.options_open = !self.view.options_open;
             self.ui.relayout();
@@ -826,7 +834,7 @@ pub const Dialog = struct {
             if (self.listing) |listing| for (listing.entries.items) |*entry| {
                 entry.selected = false;
             };
-            self.rebuildRows() catch {};
+            self.rebuildRows();
         } else for (self.rows.items) |row| if (row.item == id) {
             self.view.menu_open = false;
             self.view.options_open = false;
@@ -846,34 +854,29 @@ pub const Dialog = struct {
                 for (self.rows.items) |other| self.ui.setChecked(other.item, self.listing.?.entries.items[other.entry].selected);
             } else self.selection_anchor = row.ordinal;
             self.ui.setChecked(id, entry.selected);
-            if (self.view.name) |name| if (selected) self.ui.setText(name, entry.label) catch {};
+            if (self.view.name) |name| if (selected) self.ui.setValue(name, entry.label) catch {}; // a name with a newline is left for the user to type
             self.ui.relayout();
             break;
         };
         self.syncAccept();
     }
-    fn selectedPaths(self: *Dialog) !std.ArrayList([]const u8) {
+    fn selectedPaths(self: *Dialog) error{InvalidFileName}!std.ArrayList([]const u8) {
+        const separator = if (std.mem.endsWith(u8, self.folder, "/")) "" else "/";
         var selected: std.ArrayList([]const u8) = .empty;
-        errdefer {
-            for (selected.items) |path| self.allocator.free(path);
-            selected.deinit(self.allocator);
-        }
         if (self.view.name) |id| {
             const name = self.ui.get(id).value();
             if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..") or std.mem.indexOfScalar(u8, name, '/') != null) return error.InvalidFileName;
-            try selected.ensureUnusedCapacity(self.allocator, 1);
-            selected.appendAssumeCapacity(try std.fmt.allocPrint(self.allocator, "{s}{s}{s}", .{ self.folder, if (std.mem.endsWith(u8, self.folder, "/")) "" else "/", name }));
+            const path = std.fmt.allocPrint(self.allocator, "{s}{s}{s}", .{ self.folder, separator, name }) catch |err| oom(err);
+            selected.append(self.allocator, path) catch |err| oom(err);
         } else if (self.listing) |listing| {
             for (listing.entries.items) |entry| if (entry.selected and self.visible(entry) and (self.directory or !entry.directory)) {
-                const path = try std.fmt.allocPrint(self.allocator, "{s}{s}{s}", .{ self.folder, if (std.mem.endsWith(u8, self.folder, "/")) "" else "/", entry.name });
-                errdefer self.allocator.free(path);
-                try selected.append(self.allocator, path);
+                const path = std.fmt.allocPrint(self.allocator, "{s}{s}{s}", .{ self.folder, separator, entry.name }) catch |err| oom(err);
+                selected.append(self.allocator, path) catch |err| oom(err);
             };
         }
         if (self.directory and selected.items.len == 0) {
-            const path = try self.allocator.dupe(u8, self.folder);
-            errdefer self.allocator.free(path);
-            try selected.append(self.allocator, path);
+            const path = self.allocator.dupe(u8, self.folder) catch |err| oom(err);
+            selected.append(self.allocator, path) catch |err| oom(err);
         }
         return selected;
     }
@@ -902,7 +905,7 @@ pub const Dialog = struct {
             const path = paths.items[0];
             const found = disk.kind(self.window.io, path);
             if (found == .directory) {
-                self.navigate(path) catch {};
+                self.navigate(path) catch self.message("Unable to open folder.");
                 return;
             }
             if (found != .missing and !std.mem.eql(u8, self.overwrite.items, path)) {
@@ -927,8 +930,8 @@ pub const Dialog = struct {
             self.view.editing_location = false;
             self.view.searching = false;
             self.ui.expanded = null;
-            self.ui.setText(self.view.query, "") catch {};
-            self.rebuildRows() catch {};
+            self.ui.setValue(self.view.query, "") catch unreachable;
+            self.rebuildRows();
             self.ui.focus = null;
             return true;
         }
@@ -994,7 +997,7 @@ pub const Dialog = struct {
                     else => @min(count - 1, ordinal + step),
                 };
                 self.view.reveal(ordinal);
-                self.renderRows() catch return true;
+                self.renderRows();
                 for (self.rows.items) |row| if (row.ordinal == ordinal) {
                     self.ui.focusItem(row.item);
                     self.ui.setChecked(row.item, true);
@@ -1007,7 +1010,7 @@ pub const Dialog = struct {
                 if (self.listing) |listing| for (self.visible_entries.items) |index| {
                     listing.entries.items[index].selected = self.directory or !listing.entries.items[index].directory;
                 };
-                self.renderRows() catch {};
+                self.renderRows();
                 return true;
             }
         }
@@ -1026,7 +1029,7 @@ pub const Dialog = struct {
             return true;
         }
         if (disk.isDirectory(self.window.io, path)) {
-            self.navigate(path) catch {};
+            self.navigate(path) catch self.message("Unable to open folder.");
         } else if (!self.directory) {
             // path is the location entry's text, which navigate replaces, so copy its parts first.
             const name = self.allocator.dupe(u8, std.fs.path.basename(path)) catch |err| oom(err);
@@ -1034,8 +1037,9 @@ pub const Dialog = struct {
             const folder = self.allocator.dupe(u8, std.fs.path.dirname(path) orelse "/") catch |err| oom(err);
             defer self.allocator.free(folder);
             self.initial_file.ensureTotalCapacity(self.allocator, name.len) catch |err| oom(err);
-            if (self.view.name) |id| self.ui.setText(id, name) catch {};
+            if (self.view.name) |id| self.ui.setValue(id, name) catch {};
             self.navigate(folder) catch {
+                self.message("Unable to open folder.");
                 return true;
             };
             self.initial_file.appendSliceAssumeCapacity(name);
