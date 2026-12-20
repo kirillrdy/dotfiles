@@ -15,16 +15,9 @@ const FetchOptions = struct {
     body: ?[]const u8 = null,
 };
 
-pub fn fetch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, options: FetchOptions) !FetchResponse {
+pub fn fetch(allocator: std.mem.Allocator, io: std.Io, options: FetchOptions) !FetchResponse {
     var client = std.http.Client{ .allocator = allocator, .io = io };
     defer client.deinit();
-    // The client never frees the proxies it is given.
-    defer for ([_]?*std.http.Client.Proxy{ client.http_proxy, client.https_proxy }) |entry| if (entry) |proxy| {
-        if (proxy.authorization) |authorization| allocator.free(authorization);
-        allocator.free(proxy.host.bytes);
-        allocator.destroy(proxy);
-    };
-    try client.initDefaultProxies(allocator, environ);
     const uri = try std.Uri.parse(options.url);
     var req = try client.request(if (options.body == null) .GET else .POST, uri, .{
         .redirect_behavior = .unhandled,
@@ -215,7 +208,7 @@ pub const claude = struct {
             authorization,
             .{ .name = "anthropic-beta", .value = "oauth-2025-04-20" },
         };
-        const response = try fetch(allocator, io, environ, .{
+        const response = try fetch(allocator, io, .{
             .url = "https://api.anthropic.com/api/oauth/usage",
             .headers = &headers,
             .user_agent = "claude-code",
@@ -406,7 +399,7 @@ pub const antigravity = struct {
             authorization,
             .{ .name = "Content-Type", .value = "application/json" },
         };
-        const response = try fetch(allocator, io, environ, .{
+        const response = try fetch(allocator, io, .{
             .url = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
             .headers = &headers,
             .body = body orelse "{}",
