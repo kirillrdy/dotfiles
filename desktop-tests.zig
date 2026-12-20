@@ -203,12 +203,13 @@ test "Claude maps five-hour and weekly utilization onto the shared windows" {
 test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
     const allocator = std.testing.allocator;
     const windows = antigravity.parseUsage(allocator,
-        \\{"groups":[{"displayName":"Gemini","buckets":[
-        \\  {"window":"18000s","remainingFraction":0.8,"resetTime":"1970-01-01T00:16:40Z"},
-        \\  {"window":"604800s","remainingFraction":0.95,"resetTime":"1970-01-03T03:16:40Z"}]},
-        \\ {"displayName":"Claude","buckets":[
-        \\  {"window":"18000s","remainingFraction":0.54,"resetTime":"1970-01-01T00:16:40Z"},
-        \\  {"window":"604800s","remainingFraction":0.1,"disabled":true}]}]}
+        \\{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+        \\  {"name":"Gemini Models","buckets":[
+        \\    {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.95,"reset_time":"1970-01-03T03:16:40Z"},
+        \\    {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.8,"reset_time":"1970-01-01T00:16:40Z"}]},
+        \\  {"name":"Claude and GPT models","buckets":[
+        \\    {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.1,"reset_time":"1970-01-03T03:16:40Z"},
+        \\    {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.54,"reset_time":"1970-01-01T00:16:40Z"}]}]}}}
     );
     const out = try usage.update(allocator, utc, .{ .name = "Antigravity", .windows = windows }, "", 1000);
     defer out.deinit(allocator);
@@ -216,30 +217,14 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
     try expect(std.mem.indexOf(u8, out.tooltip, "Antigravity allowance remaining") != null);
     try strings("Resets in 2d 3h", out.windows[1].reset);
     try expect(@abs(out.windows[1].percent.? - 95) < 1e-9);
-    const summary = antigravity.parseUsage(allocator,
-        \\{"groups":[{"displayName":"Gemini Models","buckets":[
-        \\  {"bucketId":"gemini-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":0.70},
-        \\  {"bucketId":"gemini-5h","window":"5h","resetTime":"1970-01-01T01:00:00Z","remainingFraction":0.94}]},
-        \\ {"displayName":"Claude and GPT models","buckets":[
-        \\  {"bucketId":"3p-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":0.58},
-        \\  {"bucketId":"3p-5h","window":"5h","resetTime":"1970-01-01T03:00:00Z","remainingFraction":0.52}]}]}
-    );
-    try expect(@abs(summary[0].?.used - 6) < 1e-9 and @abs(summary[1].?.used - 30) < 1e-9);
-    const models = antigravity.parseUsage(allocator,
-        \\{"buckets":[
-        \\  {"modelId":"claude-opus-5-5-high","resetTime":"1970-01-01T03:00:00Z","remainingFraction":0.17},
-        \\  {"modelId":"gemini-3.8-flash-high","resetTime":"1970-01-01T01:00:00Z","remainingFraction":0.93}]}
-    );
-    try expect(@abs(models[0].?.used - 7) < 1e-6);
-    const ordered = antigravity.parseUsage(allocator, "{\"buckets\":[{\"remainingFraction\":0.5,\"resetTime\":\"1970-01-03T00:00:00Z\"},{\"remainingFraction\":0.25,\"resetTime\":\"1970-01-01T01:00:00Z\"}]}");
-    try expect(@abs(ordered[0].?.used - 75) < 1e-9 and @abs(ordered[1].?.used - 50) < 1e-9);
     const third_party = antigravity.parseUsage(allocator,
-        \\{"groups":[{"displayName":"Claude and GPT models","buckets":[
-        \\  {"bucketId":"3p-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":0.01},
-        \\  {"bucketId":"3p-5h","window":"5h","remainingFraction":1}]}]}
+        \\{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+        \\  {"name":"Claude and GPT models","buckets":[
+        \\    {"id":"3p-weekly","window":"weekly","remaining_fraction":0.01,"reset_time":"1970-01-03T00:00:00Z"},
+        \\    {"id":"3p-5h","window":"5h","remaining_fraction":1}]}]}}}
     );
     try expect(third_party[0] == null and third_party[1] == null);
-    for ([_][]const u8{ "{}", "{\"buckets\":[]}", "{\"groups\":[{\"buckets\":[{\"window\":\"18000s\"}]}]}" }) |value| {
+    for ([_][]const u8{ "{}", "{\"command\":{\"data\":{\"groups\":[]}}}", "{\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"window\":\"5h\"}]}]}}}" }) |value| {
         const none = antigravity.parseUsage(allocator, value);
         try expect(none[0] == null and none[1] == null);
     }

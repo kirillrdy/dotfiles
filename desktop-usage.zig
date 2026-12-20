@@ -2,7 +2,6 @@
 //! Providers parse their service's response into a `Report`;
 //! `update` renders it as remaining budget for the panel and popup.
 const std = @import("std");
-const dbus = @import("dbus");
 const panel = @import("desktop-panel-data.zig");
 const datetime = @import("desktop-datetime.zig");
 const Zone = datetime.Zone;
@@ -221,43 +220,26 @@ pub const claude = struct {
 
 pub const antigravity = struct {
     const name = "Antigravity";
-    const agy_dir = ".gemini/antigravity-cli";
 
     const Bucket = struct {
-        window: std.json.Value = .null,
-        bucketId: []const u8 = "",
-        displayName: []const u8 = "",
-        modelId: []const u8 = "",
-        disabled: bool = false,
-        remainingFraction: ?f64 = null,
-        resetTime: Timestamp = .{},
+        id: []const u8 = "",
+        name: []const u8 = "",
+        window: []const u8 = "",
+        remaining_fraction: ?f64 = null,
+        reset_time: Timestamp = .{},
     };
-    const Group = struct { displayName: []const u8 = "", buckets: []const Bucket = &.{} };
-
-    fn number(value: std.json.Value) ?f64 {
-        return switch (value) {
-            .integer => |n| @floatFromInt(n),
-            .float => |n| n,
-            .string, .number_string => |s| std.fmt.parseFloat(f64, s) catch null,
-            else => null,
-        };
-    }
+    const Group = struct {
+        name: []const u8 = "",
+        buckets: []const Bucket = &.{},
+    };
 
     fn slot(bucket: Bucket) ?usize {
-        const window_text = if (bucket.window == .string) bucket.window.string else "";
-        const seconds: ?f64 = switch (bucket.window) {
-            .string => |s| if (s.len > 1 and s[s.len - 1] == 's') std.fmt.parseFloat(f64, s[0 .. s.len - 1]) catch null else null,
-            .object => |o| number(o.get("seconds") orelse .null),
-            else => number(bucket.window),
-        };
-        if (seconds) |s| return if (s <= 86400) 0 else 1;
-        for ([_][]const u8{ window_text, bucket.bucketId, bucket.displayName }) |text| {
+        for ([_][]const u8{ bucket.window, bucket.id, bucket.name }) |text| {
             var buffer: [128]u8 = undefined;
             const lower = std.ascii.lowerString(buffer[0..@min(text.len, buffer.len)], text[0..@min(text.len, buffer.len)]);
             for ([_][]const u8{ "week", "7d", "7 d", "seven", "day" }) |word| if (std.mem.indexOf(u8, lower, word) != null) return 1;
             for ([_][]const u8{ "hour", "5h", "5 h", "five", "session" }) |word| if (std.mem.indexOf(u8, lower, word) != null) return 0;
         }
-        if (bucket.modelId.len > 0) return 0;
         return null;
     }
 
@@ -269,145 +251,47 @@ pub const antigravity = struct {
 
     pub fn parseUsage(allocator: std.mem.Allocator, body: []const u8) [2]?Window {
         var windows: [2]?Window = .{ null, null };
-        var unknown: [2]?Window = .{ null, null };
-        const parsed = parse(struct { buckets: []const Bucket = &.{}, groups: []const Group = &.{} }, allocator, body) catch return windows;
+        const parsed = parse(struct {
+            command: struct {
+                data: struct {
+                    groups: []const Group = &.{},
+                } = .{},
+            } = .{},
+        }, allocator, body) catch return windows;
         defer parsed.deinit();
-        const data = parsed.value;
-        // Top-level buckets belong to no group; then each group's own.
-        for (0..data.groups.len + 1) |g| {
-            const group: Group = if (g == 0) .{ .buckets = data.buckets } else data.groups[g - 1];
+        for (parsed.value.command.data.groups) |group| {
+            if (!mentions(group.name, "gemini")) continue;
             for (group.buckets) |bucket| {
-                // Skip third-party models, unless the group is Gemini's.
-                if (!mentions(group.displayName, "gemini")) {
-                    if (mentions(group.displayName, "claude") or mentions(group.displayName, "gpt")) continue;
-                    if (std.mem.startsWith(u8, bucket.bucketId, "3p")) continue;
-                    if (mentions(bucket.modelId, "claude") or mentions(bucket.modelId, "gpt")) continue;
-                }
-                if (bucket.disabled) continue;
-                const fraction = bucket.remainingFraction orelse continue;
-                const window: Window = .{ .used = (1 - std.math.clamp(fraction, 0, 1)) * 100, .reset_at = bucket.resetTime.unix };
-                if (slot(bucket)) |i| {
-                    // Keep the tighter window: higher usage, then the sooner reset.
-                    const prev = windows[i] orelse {
-                        windows[i] = window;
-                        continue;
-                    };
-                    if (window.used > prev.used) {
-                        windows[i] = window;
-                        continue;
-                    }
-                    if (window.used < prev.used) continue;
-                    if (window.reset_at) |c_reset| {
-                        if (prev.reset_at == null or c_reset < prev.reset_at.?) windows[i] = window;
-                    }
+                const fraction = bucket.remaining_fraction orelse continue;
+                const i = slot(bucket) orelse continue;
+                const window: Window = .{ .used = (1 - std.math.clamp(fraction, 0, 1)) * 100, .reset_at = bucket.reset_time.unix };
+                const prev = windows[i] orelse {
+                    windows[i] = window;
+                    continue;
+                };
+                if (window.used > prev.used) {
+                    windows[i] = window;
                     continue;
                 }
-                const reset = window.reset_at orelse std.math.maxInt(i64);
-                if (unknown[0] == null or reset < unknown[0].?.reset_at orelse std.math.maxInt(i64)) unknown[0] = window;
-                if (unknown[1] == null or reset > unknown[1].?.reset_at orelse std.math.maxInt(i64)) unknown[1] = window;
+                if (window.used < prev.used) continue;
+                if (window.reset_at) |c_reset| {
+                    if (prev.reset_at == null or c_reset < prev.reset_at.?) windows[i] = window;
+                }
             }
-        }
-        if (windows[0] == null and windows[1] == null) {
-            windows[0] = unknown[0];
-            if (unknown[1] != null and unknown[0] != null and unknown[1].?.reset_at != unknown[0].?.reset_at) windows[1] = unknown[1];
         }
         return windows;
     }
 
-    const service = "org.freedesktop.secrets";
-    const root = "/org/freedesktop/secrets";
-    const Secret = struct { dbus.ObjectPath, dbus.Bytes, dbus.Bytes, []const u8 };
-
-    fn call(bus: *dbus.Connection, path: []const u8, interface: []const u8, member: []const u8, args: anytype) !dbus.Connection.Owned {
-        return bus.callBlocking(.{ .destination = service, .path = path, .interface = interface, .member = member }, args, 5000);
-    }
-
-    fn secret(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) ![]const u8 {
-        const bus = try dbus.Connection.open(allocator, io, environ, .session);
-        defer bus.close();
-        const item = blk: {
-            const attributes = dbus.Dict([]const u8, []const u8){ .entries = &.{ .{ .key = "service", .value = "gemini" }, .{ .key = "username", .value = "antigravity" } } };
-            const reply = try call(bus, root, "org.freedesktop.Secret.Service", "SearchItems", .{attributes});
-            defer reply.deinit();
-            const found = try reply.message().read(struct { []const dbus.ObjectPath, []const dbus.ObjectPath });
-            defer dbus.free(reply.message().allocator, found);
-            if (found[0].len == 0) return if (found[1].len > 0) error.Locked else error.NoToken;
-            break :blk try allocator.dupe(u8, found[0][0].value);
-        };
-        defer allocator.free(item);
-        const session = blk: {
-            const reply = try call(bus, root, "org.freedesktop.Secret.Service", "OpenSession", .{ "plain", dbus.Value{ .string = "" } });
-            defer reply.deinit();
-            const opened = try reply.message().read(struct { dbus.Value, dbus.ObjectPath });
-            defer dbus.free(reply.message().allocator, opened);
-            break :blk try allocator.dupe(u8, opened[1].value);
-        };
-        defer allocator.free(session);
-        defer if (call(bus, session, "org.freedesktop.Secret.Session", "Close", .{})) |reply| reply.deinit() else |_| {};
-        const reply = try call(bus, item, "org.freedesktop.Secret.Item", "GetSecret", .{dbus.ObjectPath{ .value = session }});
-        defer reply.deinit();
-        const value = (try reply.message().read(struct { Secret }))[0];
-        if (value[2].value.len > 64 * 1024) return error.InvalidReply;
-        return allocator.dupe(u8, value[2].value);
-    }
-
-    pub fn read(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Report {
-        return fetchAntigravity(allocator, io, environ) catch |err| switch (err) {
-            error.NoToken => .{ .name = name, .@"error" = "Sign in with agy to see account usage" },
-            error.Locked => .{ .name = name, .@"error" = "Unlock the keyring to see Antigravity usage" },
-            else => .{ .name = name, .@"error" = "Antigravity usage is unavailable; check login and network" },
-        };
-    }
-
-    fn fetchAntigravity(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Report {
-        const now = std.Io.Clock.real.now(io).toSeconds();
-        const home_path = environ.get("HOME") orelse return error.NoHome;
-        const home = try std.Io.Dir.cwd().openDir(io, home_path, .{});
-        defer home.close(io);
-        const stored = try secret(allocator, io, environ);
-        defer allocator.free(stored);
-        const prefix = "go-keyring-base64:";
-        const decoded: ?[]u8 = if (std.mem.startsWith(u8, stored, prefix)) blk: {
-            const encoded = stored[prefix.len..];
-            const bytes = try allocator.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(encoded));
-            errdefer allocator.free(bytes);
-            try std.base64.standard.Decoder.decode(bytes, encoded);
-            break :blk bytes;
-        } else null;
-        defer if (decoded) |bytes| allocator.free(bytes);
-        const text = decoded orelse stored;
-        const Credentials = struct { access_token: []const u8 = "", accessToken: []const u8 = "", expiry: Timestamp = .{} };
-        const wrapped = parse(struct { token: ?Credentials = null }, allocator, text) catch null;
-        defer if (wrapped) |parsed| parsed.deinit();
-        const flat: ?std.json.Parsed(Credentials) = if (wrapped != null and wrapped.?.value.token == null) try parse(Credentials, allocator, text) else null;
-        defer if (flat) |parsed| parsed.deinit();
-        var token = std.mem.trim(u8, text, " \n\r\t");
-        if (wrapped) |parsed| {
-            const credentials = parsed.value.token orelse flat.?.value;
-            token = if (credentials.access_token.len > 0) credentials.access_token else credentials.accessToken;
-            if (token.len == 0) return error.NoToken;
-            if (credentials.expiry.unix) |expiry| if (expiry <= now) return .{ .name = name, .@"error" = "Antigravity login expired; run agy to refresh it" };
-        }
-        const project_file = home.readFileAlloc(io, agy_dir ++ "/cache/default_project_id.txt", allocator, .limited(4 * 1024 * 1024)) catch null;
-        defer if (project_file) |bytes| allocator.free(bytes);
-        const project = std.mem.trim(u8, project_file orelse "", " \n\r\t");
-        const body = if (project.len > 0 and std.mem.indexOfAny(u8, project, "\"\\") == null) try std.fmt.allocPrint(allocator, "{{\"project\":\"{s}\"}}", .{project}) else null;
-        defer if (body) |bytes| allocator.free(bytes);
-        const authorization = try bearerHeader(allocator, token);
-        defer allocator.free(authorization.value);
-        const headers = [_]std.http.Header{
-            authorization,
-            .{ .name = "Content-Type", .value = "application/json" },
-        };
-        const response = try fetch(allocator, io, .{
-            .url = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-            .headers = &headers,
-            .body = body orelse "{}",
-            .user_agent = "antigravity/hub/3.0.0 linux/amd64",
-        });
-        defer allocator.free(response.body);
-        if (statusError(name, response.status, "Antigravity login needs refreshing; run agy")) |report| return report;
-        const windows = parseUsage(allocator, response.body);
+    pub fn read(allocator: std.mem.Allocator, io: std.Io, _: *const std.process.Environ.Map) Report {
+        const result = std.process.run(allocator, io, .{
+            .argv = &.{ "agy", "usage", "--json" },
+            .stdout_limit = .limited(1024 * 1024),
+            .stderr_limit = .limited(64 * 1024),
+        }) catch return .{ .name = name, .@"error" = "Antigravity usage is unavailable; check login and network" };
+        defer allocator.free(result.stdout);
+        defer allocator.free(result.stderr);
+        if (!result.term.success()) return .{ .name = name, .@"error" = "Antigravity usage is unavailable; check login and network" };
+        const windows = parseUsage(allocator, result.stdout);
         if (windows[0] == null and windows[1] == null) return .{ .name = name, .@"error" = "Antigravity did not report a Gemini quota" };
         return .{ .name = name, .windows = windows };
     }
