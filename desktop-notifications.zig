@@ -382,7 +382,7 @@ pub const Service = struct {
             action.* = .{ .key = key, .label = try clip(allocator, requested[i * 2 + 1], 150) };
             copied += 1;
         }
-        const image = imageHint(allocator, self.io, hints);
+        const image = try imageHint(allocator, self.io, hints);
         errdefer if (image) |value| allocator.free(value.pixels);
         notice.* = .{
             .allocator = allocator,
@@ -456,7 +456,7 @@ fn hintString(hints: Hints, key: []const u8) ?[]const u8 {
         else => null,
     };
 }
-fn imageHint(allocator: std.mem.Allocator, io: std.Io, hints: Hints) ?Image {
+fn imageHint(allocator: std.mem.Allocator, io: std.Io, hints: Hints) !?Image {
     for ([_][]const u8{ "image-data", "image_data", "icon_data" }) |key| {
         const fields = switch (hint(hints, key) orelse continue) {
             .structure => |value| value,
@@ -501,7 +501,7 @@ fn imageHint(allocator: std.mem.Allocator, io: std.Io, hints: Hints) ?Image {
     }
     const value = hintString(hints, "image-path") orelse return null;
     const files = @import("desktop-paths.zig");
-    const file = (if (std.mem.startsWith(u8, value, "file://")) files.pathFromUri(allocator, value) else allocator.dupe(u8, value) catch |err| oom(err)) orelse return null;
+    const file = (if (std.mem.startsWith(u8, value, "file://")) try files.pathFromUri(allocator, value) else try allocator.dupe(u8, value)) orelse return null;
     defer allocator.free(file);
     if (std.fs.path.isAbsolute(file)) return @import("desktop-decode.zig").file(allocator, io, file, 48);
     return null;

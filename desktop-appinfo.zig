@@ -5,7 +5,6 @@
 //! Applications are kept in a single list owned by `Resources` and borrowed
 //! by callers.
 const std = @import("std");
-const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");
@@ -45,7 +44,7 @@ pub const App = struct {
             if (!std.mem.eql(u8, kind, "Application")) return error.NotApplication;
         }
         if (file.string(group, "TryExec")) |try_exec| {
-            if (try_exec.len > 0) gpa.free(paths.findProgram(gpa, io, environ, try_exec) orelse return error.NotApplication);
+            if (try_exec.len > 0) gpa.free((try paths.findProgram(gpa, io, environ, try_exec)) orelse return error.NotApplication);
         }
         const self = try gpa.create(App);
         self.* = .{ .allocator = gpa, .name = "" };
@@ -54,7 +53,7 @@ pub const App = struct {
         if (self.exec) |command| if (command.len > 0) {
             const words = splitCommand(gpa, command) catch return error.NotApplication;
             defer freeArgv(gpa, words);
-            gpa.free(paths.findProgram(gpa, io, environ, words[0]) orelse return error.NotApplication);
+            gpa.free((try paths.findProgram(gpa, io, environ, words[0])) orelse return error.NotApplication);
         };
         self.id = try gpa.dupe(u8, id);
         self.name = try gpa.dupe(u8, file.string(group, "Name") orelse "Unnamed");
@@ -93,7 +92,7 @@ pub const App = struct {
                 uri.* = null;
                 // %f and %F take a local path; %u and %U take the URI as is.
                 if (std.ascii.toLower(word[1]) == 'u' or std.fs.path.isAbsolute(value)) return appendArg(allocator, args, value);
-                const path = paths.pathFromUri(allocator, value) orelse return;
+                const path = (try paths.pathFromUri(allocator, value)) orelse return;
                 defer allocator.free(path);
                 return appendArg(allocator, args, path);
             } else return,
@@ -434,9 +433,9 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
     return found.toOwnedSlice(gpa);
 }
 
-pub fn defaultForScheme(gpa: std.mem.Allocator, resources: *Resources, scheme: []const u8) ?*App {
+pub fn defaultForScheme(gpa: std.mem.Allocator, resources: *Resources, scheme: []const u8) !?*App {
     const prefix = "x-scheme-handler/";
-    const mime = std.fmt.allocPrint(gpa, prefix ++ "{s}", .{scheme}) catch |err| oom(err);
+    const mime = try std.fmt.allocPrint(gpa, prefix ++ "{s}", .{scheme});
     defer gpa.free(mime);
     for (mime[prefix.len..]) |*byte| byte.* = std.ascii.toLower(byte.*);
     return defaultFor(gpa, resources, mime);
@@ -449,9 +448,9 @@ pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem
         if (byte == ':') break uri[0..i];
         if (!(std.ascii.isAlphanumeric(byte) or byte == '+' or byte == '-' or byte == '.')) return error.InvalidUri;
     } else return error.InvalidUri;
-    const app = defaultForScheme(gpa, resources, scheme) orelse blk: {
+    const app = (try defaultForScheme(gpa, resources, scheme)) orelse blk: {
         if (!std.ascii.eqlIgnoreCase(scheme, "file")) return error.NoHandler;
-        const path = paths.pathFromUri(gpa, uri) orelse return error.InvalidUri;
+        const path = (try paths.pathFromUri(gpa, uri)) orelse return error.InvalidUri;
         defer gpa.free(path);
         const db = resources.mimeDatabase() orelse return error.NoHandler;
         break :blk defaultFor(gpa, resources, db.forFile(io, path)) orelse return error.NoHandler;

@@ -483,7 +483,7 @@ pub const Dialog = struct {
             const trimmed = std.mem.trim(u8, line, "\r");
             const split = std.mem.indexOfScalar(u8, trimmed, ' ') orelse trimmed.len;
             if (!std.mem.startsWith(u8, trimmed, "file://")) continue;
-            const path = disk.pathFromUri(allocator, trimmed[0..split]) orelse continue;
+            const path = (try disk.pathFromUri(allocator, trimmed[0..split])) orelse continue;
             defer allocator.free(path);
             if (!disk.isDirectory(self.window.io, path)) continue;
             const label = if (split < trimmed.len) trimmed[split + 1 ..] else std.fs.path.basename(path);

@@ -3,7 +3,6 @@
 //! g_content_type_from_mime_type: weighted file name globs, magic sniffing,
 //! aliases and the subclass hierarchy.
 const std = @import("std");
-const oom = @import("desktop-loop").oom;
 const paths = @import("desktop-paths.zig");
 
 pub const unknown = "application/octet-stream";
@@ -34,8 +33,8 @@ pub const Database = struct {
         }
         try paths.appendDataDirs(gpa, &directories, environ, dirs, "mime");
         for (directories.items) |directory| {
-            if (self.read(gpa, io, directory, "globs2")) |data| try self.addGlobs(gpa, data);
-            if (self.read(gpa, io, directory, "aliases")) |data| {
+            if (try self.read(gpa, io, directory, "globs2")) |data| try self.addGlobs(gpa, data);
+            if (try self.read(gpa, io, directory, "aliases")) |data| {
                 var lines = std.mem.splitScalar(u8, data, '\n');
                 while (lines.next()) |line| {
                     const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
@@ -43,7 +42,7 @@ pub const Database = struct {
                     if (!result.found_existing) result.value_ptr.* = line[space + 1 ..];
                 }
             }
-            if (self.read(gpa, io, directory, "subclasses")) |data| {
+            if (try self.read(gpa, io, directory, "subclasses")) |data| {
                 var lines = std.mem.splitScalar(u8, data, '\n');
                 while (lines.next()) |line| {
                     const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
@@ -52,7 +51,7 @@ pub const Database = struct {
                     try result.value_ptr.append(gpa, line[space + 1 ..]);
                 }
             }
-            if (self.read(gpa, io, directory, "magic")) |data| self.addMagic(gpa, data) catch {};
+            if (try self.read(gpa, io, directory, "magic")) |data| self.addMagic(gpa, data) catch {};
         }
         return self;
     }
@@ -72,10 +71,10 @@ pub const Database = struct {
     }
 
     /// Reads a database file and keeps it for the lifetime of the database.
-    fn read(self: *Database, gpa: std.mem.Allocator, io: std.Io, directory: []const u8, name: []const u8) ?[]u8 {
+    fn read(self: *Database, gpa: std.mem.Allocator, io: std.Io, directory: []const u8, name: []const u8) !?[]u8 {
         var buffer: [std.fs.max_path_bytes]u8 = undefined;
         const path = std.fmt.bufPrint(&buffer, "{s}/{s}", .{ directory, name }) catch return null;
-        self.files.ensureUnusedCapacity(gpa, 1) catch |err| oom(err);
+        try self.files.ensureUnusedCapacity(gpa, 1);
         const data = paths.readFile(gpa, io, path, 64 << 20) catch return null;
         self.files.appendAssumeCapacity(data);
         return data;

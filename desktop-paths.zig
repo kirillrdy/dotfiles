@@ -1,7 +1,6 @@
 //! User directories, file queries and file URIs in Zig: XDG base directories,
 //! lexical path canonicalization and RFC 8089 file URIs.
 const std = @import("std");
-const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
 const users = @import("desktop-users.zig");
@@ -131,16 +130,16 @@ fn isExecutable(io: std.Io, path: []const u8) bool {
     return true;
 }
 
-pub fn findProgram(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, program: []const u8) ?[]u8 {
+pub fn findProgram(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, program: []const u8) !?[]u8 {
     if (program.len == 0) return null;
     if (std.mem.indexOfScalar(u8, program, '/') != null) {
         if (!isExecutable(io, program)) return null;
-        return allocator.dupe(u8, program) catch |err| oom(err);
+        return try allocator.dupe(u8, program);
     }
     const search = environ.get("PATH") orelse "/bin:/usr/bin:.";
     var directories = std.mem.splitScalar(u8, search, ':');
     while (directories.next()) |directory| {
-        const candidate = std.fmt.allocPrint(allocator, "{s}/{s}", .{ if (directory.len == 0) "." else directory, program }) catch |err| oom(err);
+        const candidate = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ if (directory.len == 0) "." else directory, program });
         if (isExecutable(io, candidate)) return candidate;
         allocator.free(candidate);
     }
@@ -169,11 +168,11 @@ pub fn fileUri(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.fmt.allocPrint(allocator, "file://{f}", .{std.fmt.alt(component, .formatPath)});
 }
 
-pub fn pathFromUri(allocator: std.mem.Allocator, uri: []const u8) ?[]u8 {
+pub fn pathFromUri(allocator: std.mem.Allocator, uri: []const u8) !?[]u8 {
     const parsed = std.Uri.parse(uri) catch return null;
     if (!std.ascii.eqlIgnoreCase(parsed.scheme, "file") or parsed.user != null or parsed.port != null) return null;
     if (parsed.host) |host| for (host.percent_encoded) |byte| if (!(std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '.')) return null;
-    const path = std.fmt.allocPrint(allocator, "{f}", .{std.fmt.alt(parsed.path, .formatRaw)}) catch |err| oom(err);
+    const path = try std.fmt.allocPrint(allocator, "{f}", .{std.fmt.alt(parsed.path, .formatRaw)});
     if (path.len == 0 or path[0] != '/' or std.mem.indexOfScalar(u8, path, 0) != null or std.mem.count(u8, path, "/") != std.mem.count(u8, parsed.path.percent_encoded, "/")) {
         allocator.free(path);
         return null;
@@ -191,18 +190,18 @@ test "file URIs and canonical paths roundtrip" {
     for ([_][]const u8{ "/", "/home/user/Pictures/東京 #1?.png", "/tmp/50% off;x=[1]{2}<3>|\"4\"" }) |path| {
         const uri = try fileUri(allocator, path);
         defer allocator.free(uri);
-        const back = pathFromUri(allocator, uri).?;
+        const back = (try pathFromUri(allocator, uri)).?;
         defer allocator.free(back);
         try std.testing.expectEqualStrings(path, back);
     }
-    const decoded = pathFromUri(allocator, "file:///a%20b").?;
+    const decoded = (try pathFromUri(allocator, "file:///a%20b")).?;
     defer allocator.free(decoded);
     try std.testing.expectEqualStrings("/a b", decoded);
-    const plain = pathFromUri(allocator, "file:/plain").?;
+    const plain = (try pathFromUri(allocator, "file:/plain")).?;
     defer allocator.free(plain);
     try std.testing.expectEqualStrings("/plain", plain);
     for ([_][]const u8{ "file:///a%2Fb", "file:///a%00b", "file://bad host/x", "file://u@h/x", "file://h:1/x", "file:relative", "http://x/y" }) |invalid| {
-        try std.testing.expect(pathFromUri(allocator, invalid) == null);
+        try std.testing.expect((try pathFromUri(allocator, invalid)) == null);
     }
 }
 

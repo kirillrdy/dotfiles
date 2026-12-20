@@ -256,11 +256,9 @@ test "directory scans sort digit runs by value" {
     try tmp.dir.writeFile(io, .{ .sub_path = "file9.txt", .data = "" });
     var buffer: [std.fs.max_path_bytes]u8 = undefined;
     const scan = try std.testing.allocator.create(Scan);
+    errdefer std.testing.allocator.destroy(scan);
     scan.* = .{ .allocator = std.testing.allocator, .io = io, .resources = &env.resources, .path = undefined, .dialog = undefined };
-    scan.path = std.testing.allocator.dupe(u8, buffer[0..try tmp.dir.realPath(io, &buffer)]) catch |err| {
-        std.testing.allocator.destroy(scan);
-        return err;
-    };
+    scan.path = try std.testing.allocator.dupe(u8, buffer[0..try tmp.dir.realPath(io, &buffer)]);
     defer scan.destroy();
     scan.work();
     try std.testing.expect(scan.failure == null);

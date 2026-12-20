@@ -466,7 +466,7 @@ fn screenshot(server: *Server, client_info: *Client, method: []const u8, args: [
 }
 fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     if (std.mem.eql(u8, method, "SchemeSupported")) {
-        const app = appinfo.defaultForScheme(server.allocator, server.resources, args[0].string);
+        const app = try appinfo.defaultForScheme(server.allocator, server.resources, args[0].string);
         server.connection.reply(message, .{app != null}) catch {};
         return;
     }
