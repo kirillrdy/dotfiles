@@ -1,6 +1,7 @@
 //! User directories, file queries and file URIs in Zig: XDG base directories,
 //! lexical path canonicalization and RFC 8089 file URIs.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
 const users = @import("desktop-users.zig");
@@ -134,12 +135,12 @@ pub fn findProgram(allocator: std.mem.Allocator, io: std.Io, environ: *const std
     if (program.len == 0) return null;
     if (std.mem.indexOfScalar(u8, program, '/') != null) {
         if (!isExecutable(io, program)) return null;
-        return allocator.dupe(u8, program) catch null;
+        return allocator.dupe(u8, program) catch |err| oom(err);
     }
     const search = environ.get("PATH") orelse "/bin:/usr/bin:.";
     var directories = std.mem.splitScalar(u8, search, ':');
     while (directories.next()) |directory| {
-        const candidate = std.fmt.allocPrint(allocator, "{s}/{s}", .{ if (directory.len == 0) "." else directory, program }) catch return null;
+        const candidate = std.fmt.allocPrint(allocator, "{s}/{s}", .{ if (directory.len == 0) "." else directory, program }) catch |err| oom(err);
         if (isExecutable(io, candidate)) return candidate;
         allocator.free(candidate);
     }
@@ -172,7 +173,7 @@ pub fn pathFromUri(allocator: std.mem.Allocator, uri: []const u8) ?[]u8 {
     const parsed = std.Uri.parse(uri) catch return null;
     if (!std.ascii.eqlIgnoreCase(parsed.scheme, "file") or parsed.user != null or parsed.port != null) return null;
     if (parsed.host) |host| for (host.percent_encoded) |byte| if (!(std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '.')) return null;
-    const path = std.fmt.allocPrint(allocator, "{f}", .{std.fmt.alt(parsed.path, .formatRaw)}) catch return null;
+    const path = std.fmt.allocPrint(allocator, "{f}", .{std.fmt.alt(parsed.path, .formatRaw)}) catch |err| oom(err);
     if (path.len == 0 or path[0] != '/' or std.mem.indexOfScalar(u8, path, 0) != null or std.mem.count(u8, path, "/") != std.mem.count(u8, parsed.path.percent_encoded, "/")) {
         allocator.free(path);
         return null;

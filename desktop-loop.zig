@@ -14,6 +14,13 @@
 const std = @import("std");
 const linux = std.os.linux;
 
+/// The desktop crashes on allocation failure: callers whose only error is
+/// OutOfMemory write `catch |err| oom(err)`, which fails to compile if the
+/// call can fail any other way.
+pub fn oom(_: error{OutOfMemory}) noreturn {
+    @panic("out of memory");
+}
+
 const Thunk = *const fn (data: ?*anyopaque, source: *Source, conditions: u32) bool;
 
 const FdWatcher = struct {
@@ -33,7 +40,7 @@ const FdWatcher = struct {
             const conditions = w.wait() orelse return;
             w.resume_event.reset();
             w.loop.mutex.lockUncancelable(io);
-            w.loop.ready_queue.append(w.loop.allocator, .{ .id = w.id, .conditions = conditions }) catch {};
+            w.loop.ready_queue.append(w.loop.allocator, .{ .id = w.id, .conditions = conditions }) catch |err| oom(err);
             w.loop.cond.signal(io);
             w.loop.mutex.unlock(io);
             w.resume_event.wait(io) catch return;
@@ -237,11 +244,11 @@ pub const MainLoop = struct {
     }
 
     fn add(self: *MainLoop, source: Source) u32 {
-        const owned = self.allocator.create(Source) catch @panic("out of memory");
+        const owned = self.allocator.create(Source) catch |err| oom(err);
         self.mutex.lockUncancelable(self.io);
         owned.* = source;
         owned.id = self.nextIdLocked();
-        self.sources.append(self.allocator, owned) catch @panic("out of memory");
+        self.sources.append(self.allocator, owned) catch |err| oom(err);
         self.cond.signal(self.io);
         self.mutex.unlock(self.io);
         return owned.id;
@@ -326,15 +333,15 @@ pub const MainLoop = struct {
     fn addWatcher(self: *MainLoop, template: FdWatcher, capacity: usize, thunk: Thunk, data: ?*anyopaque) u32 {
         const flags = linux.fcntl(template.fd, linux.F.GETFL, 0);
         if (linux.errno(flags) == .SUCCESS) _ = linux.fcntl(template.fd, linux.F.SETFL, flags & ~@as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
-        const watcher = self.allocator.create(FdWatcher) catch @panic("out of memory");
+        const watcher = self.allocator.create(FdWatcher) catch |err| oom(err);
         watcher.* = template;
-        watcher.buffer = self.allocator.alignedAlloc(u8, .@"8", capacity) catch @panic("out of memory");
-        const owned = self.allocator.create(Source) catch @panic("out of memory");
+        watcher.buffer = self.allocator.alignedAlloc(u8, .@"8", capacity) catch |err| oom(err);
+        const owned = self.allocator.create(Source) catch |err| oom(err);
         self.mutex.lockUncancelable(self.io);
         const id = self.nextIdLocked();
         watcher.id = id;
         owned.* = .{ .id = id, .kind = .{ .fd = .{ .fd = template.fd, .watcher = watcher } }, .callback = thunk, .data = data };
-        self.sources.append(self.allocator, owned) catch @panic("out of memory");
+        self.sources.append(self.allocator, owned) catch |err| oom(err);
         watcher.future = self.io.concurrent(FdWatcher.run, .{watcher}) catch @panic("std.Io concurrency unavailable");
         self.cond.signal(self.io);
         self.mutex.unlock(self.io);
@@ -433,7 +440,7 @@ pub const MainLoop = struct {
         if (std.mem.indexOfScalar(bool, &self.signal_pending, true) != null) {
             for (self.sources.items) |source| {
                 if (!source.removed and source.kind == .signal and self.signal_pending[source.kind.signal]) {
-                    self.ready_queue.append(self.allocator, .{ .id = source.id }) catch {};
+                    self.ready_queue.append(self.allocator, .{ .id = source.id }) catch |err| oom(err);
                 }
             }
             @memset(&self.signal_pending, false);
@@ -564,7 +571,7 @@ pub const MainLoop = struct {
                 return false;
             }
         };
-        const job = self.allocator.create(Job) catch @panic("out of memory");
+        const job = self.allocator.create(Job) catch |err| oom(err);
         job.* = .{ .loop = self, .context = context };
         if (self.io.concurrent(Job.run, .{job})) |future| {
             job.future = future;

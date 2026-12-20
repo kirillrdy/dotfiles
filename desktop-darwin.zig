@@ -1,6 +1,7 @@
 //! macOS system calls. Darwin's only stable system interface is libSystem,
 //! so this binding module is where code outside Linux reaches the C library.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 
 pub fn getuid() std.posix.uid_t {
     return std.c.getuid();
@@ -81,7 +82,7 @@ pub fn networkBytes(allocator: std.mem.Allocator) ?[2]u64 {
     var mib = [_]c_int{ 4, 17, 0, 0, 6, 0 };
     var length: usize = 0;
     if (std.c.sysctl(&mib, mib.len, null, &length, null, 0) != 0) return null;
-    const buffer = allocator.alloc(u8, length) catch return null;
+    const buffer = allocator.alloc(u8, length) catch |err| oom(err);
     defer allocator.free(buffer);
     if (std.c.sysctl(&mib, mib.len, buffer.ptr, &length, null, 0) != 0) return null;
     const bytes = buffer[0..length];

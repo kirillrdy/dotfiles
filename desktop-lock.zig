@@ -2,6 +2,7 @@
 //! compositor's in-process desk lock state. Only successful authentication
 //! unlocks; destroying a locker without unlocking leaves the session locked.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const dbus = @import("dbus");
@@ -157,11 +158,11 @@ pub const Locker = struct {
 
     fn outputAdded(self: *Locker, output: *native.Output) void {
         if (!self.locked or self.unlocked) return;
-        const screen = self.allocator.create(Screen) catch return;
+        const screen = self.allocator.create(Screen) catch |err| oom(err);
         screen.* = .{ .locker = self, .surface = undefined };
         screen.surface = native.Surface.createPixels(output, login.surfaceOptions("desktop-lock"), mainloop.erase(Screen.paint), screen) catch return self.allocator.destroy(screen);
         screen.surface.input = .{ .symbol = mainloop.erase(Screen.symbol), .text = mainloop.erase(Screen.text), .button = mainloop.erase(Screen.button), .focus = mainloop.erase(Screen.focus) };
-        self.screens.append(self.allocator, screen) catch return screen.destroy();
+        self.screens.append(self.allocator, screen) catch |err| oom(err);
         screen.surface.show() catch |err| std.log.err("lock surface: {s}", .{@errorName(err)});
     }
 

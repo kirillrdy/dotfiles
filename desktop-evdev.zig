@@ -3,6 +3,7 @@
 //! mice, absolute pointers (e.g. VM tablets) and multitouch touchpads directly
 //! from /dev/input/event* through kernel ioctls and structs.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const Drm = @import("desktop-compositor.zig").Drm;
@@ -1261,7 +1262,7 @@ pub const Context = struct {
         const fd = self.drm.openRestricted(path) orelse return;
         const probed = Device.probe(fd, path);
         if (!(probed.is_keyboard or probed.is_relative or probed.is_absolute or probed.is_touchpad)) return self.drm.closeRestricted(fd);
-        const dev = self.allocator.create(Device) catch return self.drm.closeRestricted(fd);
+        const dev = self.allocator.create(Device) catch |err| oom(err);
         dev.* = probed;
         self.devices.append(self.allocator, dev) catch {
             self.allocator.destroy(dev);

@@ -5,6 +5,7 @@
 //! Applications are kept in a single list owned by `Resources` and borrowed
 //! by callers.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");
@@ -435,7 +436,7 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
 
 pub fn defaultForScheme(gpa: std.mem.Allocator, resources: *Resources, scheme: []const u8) ?*App {
     const prefix = "x-scheme-handler/";
-    const mime = std.fmt.allocPrint(gpa, prefix ++ "{s}", .{scheme}) catch return null;
+    const mime = std.fmt.allocPrint(gpa, prefix ++ "{s}", .{scheme}) catch |err| oom(err);
     defer gpa.free(mime);
     for (mime[prefix.len..]) |*byte| byte.* = std.ascii.toLower(byte.*);
     return defaultFor(gpa, resources, mime);

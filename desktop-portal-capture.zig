@@ -2,6 +2,7 @@
 const native = @import("desktop-surface.zig");
 const form = @import("desktop-form.zig");
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const raster = @import("desktop-raster.zig");
 const prefs = @import("desktop-preferences-view.zig");
 const Image = raster.Image;
@@ -259,7 +260,7 @@ pub const Operation = struct {
     }
     fn picked(self: *Operation, output: ?Picked, area: bool) void {
         const chosen = output orelse return self.finish(1, null);
-        self.name = self.allocator.dupe(u8, chosen.name) catch return self.finish(2, null);
+        self.name = self.allocator.dupe(u8, chosen.name) catch |err| oom(err);
         self.width = chosen.width;
         self.height = chosen.height;
         if (area or self.point) {
@@ -325,7 +326,7 @@ pub const Operation = struct {
             const encoded = encodeCropPng(allocator, surface, @intCast(x), @intCast(y), @intCast(w), @intCast(h)) catch return self.finish(2, null);
             defer allocator.free(encoded);
             const files = @import("desktop-paths.zig");
-            const filename = std.fmt.allocPrint(allocator, "{s}/desktop-screenshot-XXXXXX", .{self.resources.dirs().runtime}) catch return self.finish(2, null);
+            const filename = std.fmt.allocPrint(allocator, "{s}/desktop-screenshot-XXXXXX", .{self.resources.dirs().runtime}) catch |err| oom(err);
             defer allocator.free(filename);
             const io = self.io;
             const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";

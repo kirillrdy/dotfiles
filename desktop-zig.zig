@@ -1,5 +1,6 @@
 //! The desktop-zig executable: the compositor and the shell on it run in one process; other verbs are helpers or forward to that shell.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const panel = @import("desktop-panel.zig");
 const notifications = @import("desktop-notifications.zig");
@@ -144,7 +145,7 @@ pub const Session = struct {
                 return false;
             }
         };
-        const posted = loop.allocator.create(Posted) catch return;
+        const posted = loop.allocator.create(Posted) catch |err| oom(err);
         posted.* = .{ .loop = loop, .args = args };
         _ = loop.idle(posted, Posted.run);
     }

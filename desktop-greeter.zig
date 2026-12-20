@@ -1,6 +1,7 @@
 //! The GDM-like greeter: layer surfaces on every output over the shared Wayland client.
 //! Runs unprivileged inside an embedded compositor; sends auth/power requests to desktop-dm.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const user_db = @import("desktop-users.zig");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
@@ -135,11 +136,11 @@ const State = struct {
     pub const retry_ms = 1000;
 
     fn outputAdded(self: *State, output: *native.Output) void {
-        const screen = self.allocator.create(Screen) catch return;
+        const screen = self.allocator.create(Screen) catch |err| oom(err);
         screen.* = .{ .state = self, .surface = undefined };
         screen.surface = native.Surface.createPixels(output, login.surfaceOptions("desktop-greeter"), mainloop.erase(Screen.paint), screen) catch return self.allocator.destroy(screen);
         screen.surface.input = .{ .motion = mainloop.erase(Screen.motion), .leave = mainloop.erase(Screen.leave), .button = mainloop.erase(Screen.button), .symbol = mainloop.erase(Screen.symbol), .text = mainloop.erase(Screen.text), .focus = &Screen.focus };
-        self.screens.append(self.allocator, screen) catch return screen.destroy();
+        self.screens.append(self.allocator, screen) catch |err| oom(err);
         if (self.primary == null) self.primary = screen;
         screen.surface.show() catch |err| std.log.err("greeter surface: {s}", .{@errorName(err)});
     }

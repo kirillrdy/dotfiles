@@ -13,6 +13,7 @@
 //! draws. Up to three frames are in flight; an image released while a frame
 //! may still use it is destroyed once that frame's fence signals.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const vk = @import("vulkan");
 const kms = @import("desktop-drm.zig");
@@ -304,7 +305,7 @@ pub const Renderer = struct {
     fn choosePhysical(allocator: std.mem.Allocator, instance: vk.VkInstance, card_fd: ?i32) ?Chosen {
         var count: u32 = 0;
         if (vk.vkEnumeratePhysicalDevices(instance, &count, null) != vk.VK_SUCCESS or count == 0) return null;
-        const devices = allocator.alloc(vk.VkPhysicalDevice, count) catch return null;
+        const devices = allocator.alloc(vk.VkPhysicalDevice, count) catch |err| oom(err);
         defer allocator.free(devices);
         if (vk.vkEnumeratePhysicalDevices(instance, &count, devices.ptr) < 0) return null;
         var node: ?[2]i64 = null;
@@ -321,7 +322,7 @@ pub const Renderer = struct {
             const extensions = deviceExtensions(allocator, physical) orelse continue;
             var family_count: u32 = 0;
             vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, null);
-            const families = allocator.alloc(vk.VkQueueFamilyProperties, family_count) catch continue;
+            const families = allocator.alloc(vk.VkQueueFamilyProperties, family_count) catch |err| oom(err);
             vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, families.ptr);
             const graphics: ?u32 = for (families[0..family_count], 0..) |family, index| {
                 if (family.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT != 0) break @as(u32, @intCast(index));
@@ -354,7 +355,7 @@ pub const Renderer = struct {
     fn deviceExtensions(allocator: std.mem.Allocator, physical: vk.VkPhysicalDevice) ?Extensions {
         var count: u32 = 0;
         if (vk.vkEnumerateDeviceExtensionProperties(physical, null, &count, null) != vk.VK_SUCCESS) return null;
-        const list = allocator.alloc(vk.VkExtensionProperties, count) catch return null;
+        const list = allocator.alloc(vk.VkExtensionProperties, count) catch |err| oom(err);
         defer allocator.free(list);
         if (vk.vkEnumerateDeviceExtensionProperties(physical, null, &count, list.ptr) < 0) return null;
         const has = struct {
@@ -632,7 +633,7 @@ pub const Renderer = struct {
     }
 
     fn createImage(self: *Renderer, width: u32, height: u32, usage: vk.VkImageUsageFlags) ?*Image {
-        const image = self.allocator.create(Image) catch return null;
+        const image = self.allocator.create(Image) catch |err| oom(err);
         image.* = .{ .width = width, .height = height };
         const info = imageCreateInfo(width, height, target_format, vk.VK_IMAGE_TILING_OPTIMAL, usage, vk.VK_IMAGE_LAYOUT_UNDEFINED, null);
         if (vk.vkCreateImage(self.device, &info, null, &image.image) != vk.VK_SUCCESS) return self.failImage(image);
@@ -835,7 +836,7 @@ pub const Renderer = struct {
         const image = texture.image orelse return null;
         image.last_use = frame.serial;
         if (!texture.foreign or texture.acquired == frame.serial) return image;
-        frame.foreign.append(self.allocator, self.retain(texture)) catch return null;
+        frame.foreign.append(self.allocator, self.retain(texture)) catch |err| oom(err);
         texture.acquired = frame.serial;
         if (texture.fd >= 0) {
             var request: DmaBufSyncFile = .{ .flags = dma_buf_sync_read, .fd = -1 };
@@ -854,7 +855,7 @@ pub const Renderer = struct {
     }
 
     pub fn createTexture(self: *Renderer) ?*Texture {
-        const texture = self.allocator.create(Texture) catch return null;
+        const texture = self.allocator.create(Texture) catch |err| oom(err);
         texture.* = .{};
         return texture;
     }
@@ -1009,7 +1010,7 @@ pub const Renderer = struct {
             if (linux.errno(linux.statx(planes[0].fd, "", linux.AT.EMPTY_PATH, mask, &second)) != .SUCCESS) return null;
             if (first.ino != second.ino or first.dev_major != second.dev_major or first.dev_minor != second.dev_minor) return null;
         }
-        const image = self.allocator.create(Image) catch return null;
+        const image = self.allocator.create(Image) catch |err| oom(err);
         image.* = .{ .width = width, .height = height, .format = format };
         var layouts: [4]vk.VkSubresourceLayout = undefined;
         for (planes, layouts[0..planes.len]) |plane, *layout| layout.* = .{ .offset = plane.offset, .rowPitch = plane.stride };
@@ -1450,7 +1451,7 @@ pub const Renderer = struct {
                     break;
                 }
             } else continue;
-            const target = self.allocator.create(Target) catch return null;
+            const target = self.allocator.create(Target) catch |err| oom(err);
             target.* = .{ .renderer = self, .width = width, .height = height, .explicit = explicit };
             for (&target.slots) |*slot| {
                 const stride = std.mem.alignForward(u32, width * 4, layout.stride);

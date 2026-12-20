@@ -3,6 +3,7 @@
 //! descriptor count) followed by a SPA Struct POD. Descriptors sent with a
 //! message arrive as ancillary data and are referenced by index from its body.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -88,7 +89,7 @@ pub const Connection = struct {
     pub fn releaseId(self: *Connection, id: u32) void {
         if (id < 2 or id >= self.next_id) return;
         if (std.mem.indexOfScalar(u32, self.free_ids.items, id) != null) return;
-        self.free_ids.append(self.allocator, id) catch {};
+        self.free_ids.append(self.allocator, id) catch |err| oom(err);
     }
 
     pub fn begin(self: *Connection) *Writer {

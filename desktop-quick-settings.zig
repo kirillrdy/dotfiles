@@ -1,5 +1,6 @@
 //! Native Wayland quick-settings popup with asynchronous desktop service controls.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 const wire = @import("desktop-surface.zig");
@@ -350,7 +351,7 @@ pub const Controls = struct {
     }
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, shared: *devices.Service) *Controls {
-        const self = allocator.create(Controls) catch @panic("out of memory");
+        const self = allocator.create(Controls) catch |err| oom(err);
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared };
         self.popup = .{
             .allocator = allocator,
@@ -530,7 +531,7 @@ pub const Controls = struct {
     }
     pub fn renderNetwork(self: *Controls, state: *const network_backend.State) void {
         const focused_path = if (@backingInt(self.view.focus) >= @backingInt(Target.network0) and @backingInt(self.view.focus) <= @backingInt(Target.network7)) self.network_paths[@backingInt(self.view.focus) - @backingInt(Target.network0)] else null;
-        const restore_focus = if (focused_path) |path| self.allocator.dupe(u8, path) catch @panic("out of memory") else null;
+        const restore_focus = if (focused_path) |path| self.allocator.dupe(u8, path) catch |err| oom(err) else null;
         defer if (restore_focus) |path| self.allocator.free(path);
         if (restore_focus != null) self.view.focus = .none;
         const model = &self.view.model;
@@ -548,7 +549,7 @@ pub const Controls = struct {
             };
             if (duplicate) continue;
             const i = model.network_count;
-            self.network_paths[i] = self.allocator.dupe(u8, ap.path) catch @panic("out of memory");
+            self.network_paths[i] = self.allocator.dupe(u8, ap.path) catch |err| oom(err);
             if (restore_focus) |path| if (std.mem.eql(u8, path, ap.path)) {
                 self.view.focus = @fromBackingInt(@intCast(@backingInt(Target.network0) + i));
             };
@@ -612,7 +613,7 @@ pub const Controls = struct {
             .accept = "Connect",
         }) catch |err| return self.dialogError(err);
         self.dialog = dialog;
-        self.dialog_value = self.allocator.dupe(u8, path) catch @panic("out of memory");
+        self.dialog_value = self.allocator.dupe(u8, path) catch |err| oom(err);
         self.refs += 1;
         dialog.onResponse(self, networkConfirmed);
     }

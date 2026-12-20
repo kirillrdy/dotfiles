@@ -1,5 +1,6 @@
 //! Portal file chooser with native Zig form controls and asynchronous file enumeration.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
@@ -506,7 +507,7 @@ pub const Dialog = struct {
             self.accept();
             return;
         }
-        const path = std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ self.folder, entry.name }) catch return;
+        const path = std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ self.folder, entry.name }) catch |err| oom(err);
         defer self.allocator.free(path);
         self.navigate(path) catch self.message("Unable to open folder.");
     }
@@ -906,7 +907,7 @@ pub const Dialog = struct {
             }
             if (found != .missing and !std.mem.eql(u8, self.overwrite.items, path)) {
                 self.overwrite.clearRetainingCapacity();
-                self.overwrite.appendSlice(self.allocator, path) catch return;
+                self.overwrite.appendSlice(self.allocator, path) catch |err| oom(err);
                 self.message("This file exists. Select Save again to replace it, or edit the name.");
                 return;
             }
@@ -964,7 +965,7 @@ pub const Dialog = struct {
             },
             0xff52 => {
                 const path = std.fs.path.dirname(self.folder) orelse "/";
-                const owned = self.allocator.dupe(u8, path) catch return true;
+                const owned = self.allocator.dupe(u8, path) catch |err| oom(err);
                 defer self.allocator.free(owned);
                 self.navigate(owned) catch self.message("Enter an absolute folder path.");
                 return true;
@@ -1028,11 +1029,11 @@ pub const Dialog = struct {
             self.navigate(path) catch {};
         } else if (!self.directory) {
             // path is the location entry's text, which navigate replaces, so copy its parts first.
-            const name = self.allocator.dupe(u8, std.fs.path.basename(path)) catch return true;
+            const name = self.allocator.dupe(u8, std.fs.path.basename(path)) catch |err| oom(err);
             defer self.allocator.free(name);
-            const folder = self.allocator.dupe(u8, std.fs.path.dirname(path) orelse "/") catch return true;
+            const folder = self.allocator.dupe(u8, std.fs.path.dirname(path) orelse "/") catch |err| oom(err);
             defer self.allocator.free(folder);
-            self.initial_file.ensureTotalCapacity(self.allocator, name.len) catch return true;
+            self.initial_file.ensureTotalCapacity(self.allocator, name.len) catch |err| oom(err);
             if (self.view.name) |id| self.ui.setText(id, name) catch {};
             self.navigate(folder) catch {
                 return true;

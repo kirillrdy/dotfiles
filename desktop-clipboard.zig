@@ -1,5 +1,6 @@
 //! Bounded asynchronous text clipboard for the desktop's data-control protocol.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const wl = @import("wayland-client");
@@ -40,8 +41,8 @@ pub const Device = struct {
     fn copyOffered(self: *Device, value: []const u8, mimes: []const []const u8, is_text: bool) void {
         if (self.stopped) return;
         const manager = self.seat.client.clipboard_manager orelse return;
-        const source = self.seat.client.allocator.create(Source) catch return;
-        const bytes = self.seat.client.allocator.dupe(u8, value) catch return self.seat.client.allocator.destroy(source);
+        const source = self.seat.client.allocator.create(Source) catch |err| oom(err);
+        const bytes = self.seat.client.allocator.dupe(u8, value) catch |err| oom(err);
         source.* = .{ .device = self, .proxy = manager.create_data_source(), .bytes = bytes, .is_text = is_text };
         source.proxy.listen(Source, source, Source.sourceEvent);
         for (mimes) |mime| source.proxy.offer(mime);
@@ -80,9 +81,9 @@ pub const Device = struct {
     fn deviceEvent(self: *Device, _: wl.zwlr_data_control_device_v1, event: wl.zwlr_data_control_device_v1.Event) void {
         switch (event) {
             .data_offer => |value| {
-                const offer = self.seat.client.allocator.create(Offer) catch @panic("clipboard offer");
+                const offer = self.seat.client.allocator.create(Offer) catch |err| oom(err);
                 offer.* = .{ .allocator = self.seat.client.allocator, .proxy = value.id };
-                self.offers.append(self.seat.client.allocator, offer) catch @panic("clipboard offer");
+                self.offers.append(self.seat.client.allocator, offer) catch |err| oom(err);
                 value.id.listen(Offer, offer, Offer.offerEvent);
             },
             .selection => |value| {
@@ -118,7 +119,7 @@ const Offer = struct {
     proxy: wl.zwlr_data_control_offer_v1,
     mimes: std.ArrayList([]u8) = .empty,
     fn offerEvent(self: *Offer, _: wl.zwlr_data_control_offer_v1, event: wl.zwlr_data_control_offer_v1.Event) void {
-        const dup = self.allocator.dupe(u8, event.offer.mime_type) catch return;
+        const dup = self.allocator.dupe(u8, event.offer.mime_type) catch |err| oom(err);
         self.mimes.append(self.allocator, dup) catch self.allocator.free(dup);
     }
     fn choose(self: *const Offer, preferred: []const []const u8) ?[]const u8 {
@@ -454,9 +455,9 @@ const PasteDevice = struct {
     fn deviceEvent(self: *PasteDevice, _: wl.zwlr_data_control_device_v1, event: wl.zwlr_data_control_device_v1.Event) void {
         switch (event) {
             .data_offer => |value| {
-                const offer = self.allocator.create(Offer) catch return;
+                const offer = self.allocator.create(Offer) catch |err| oom(err);
                 offer.* = .{ .allocator = self.allocator, .proxy = value.id };
-                self.offers.append(self.allocator, offer) catch return self.allocator.destroy(offer);
+                self.offers.append(self.allocator, offer) catch |err| oom(err);
                 value.id.listen(Offer, offer, Offer.offerEvent);
             },
             .selection => |value| self.selection = self.findOffer(value.id),

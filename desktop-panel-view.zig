@@ -1,5 +1,6 @@
 //! Cached native panel content and Claude/Antigravity usage controls.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
@@ -21,7 +22,7 @@ pub const Label = struct {
     bold: bool = false,
     pub fn set(self: *Label, allocator: std.mem.Allocator, value: []const u8) void {
         if (std.mem.eql(u8, self.value, value)) return;
-        const copy = allocator.dupe(u8, value) catch @panic("out of memory");
+        const copy = allocator.dupe(u8, value) catch |err| oom(err);
         self.deinit(allocator);
         self.* = .{ .value = copy, .owned = true };
     }

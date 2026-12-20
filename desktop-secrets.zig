@@ -1,5 +1,6 @@
 //! Native Secret Service. Bus sessions and prompts belong to their unique caller.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
@@ -724,7 +725,7 @@ fn promptResponse(o: *Object, accepted: bool) void {
         defer unlocked.deinit(self.allocator);
         for (o.targets) |target| {
             const exists = if (target.kind == .collection) self.collection(target.id) != null else self.findItem(target.id) != null;
-            if (exists) unlocked.append(self.allocator, .{ .object_path = self.objectPath(target.kind, target.id) }) catch {};
+            if (exists) unlocked.append(self.allocator, .{ .object_path = self.objectPath(target.kind, target.id) }) catch |err| oom(err);
         }
         self.changed();
         self.complete(o, false, .{ .array = .{ .element = "o", .items = unlocked.items } });

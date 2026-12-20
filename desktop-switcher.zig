@@ -1,5 +1,6 @@
 //! Native, input-transparent Wayland presentation for the application switcher.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const native = @import("desktop-surface.zig");
@@ -51,7 +52,7 @@ const Switcher = struct {
 };
 
 pub fn publish(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, snapshot: *const Snapshot) void {
-    const pending = allocator.create(Update) catch return;
+    const pending = allocator.create(Update) catch |err| oom(err);
     pending.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .snapshot = snapshot.* };
     _ = loop.idle(pending, update);
 }
@@ -107,7 +108,7 @@ const Update = struct { allocator: std.mem.Allocator, io: std.Io, environ: *cons
 fn update(pending: *Update) bool {
     defer pending.allocator.destroy(pending);
     const self = pending.loop.getShared(Switcher, Switcher.key) orelse created: {
-        const created = pending.allocator.create(Switcher) catch return false;
+        const created = pending.allocator.create(Switcher) catch |err| oom(err);
         created.* = .{ .allocator = pending.allocator, .io = pending.io, .environ = pending.environ, .loop = pending.loop, .resources = pending.resources };
         pending.loop.setShared(Switcher.key, created) catch {
             pending.allocator.destroy(created);
@@ -188,11 +189,11 @@ fn loadAssets(self: *Switcher, allocator: std.mem.Allocator, snapshot: *const Sn
     clearAssets(self, allocator);
     for (apps.items[0..apps.len], 0..) |group, i| {
         const item = &snapshot.items[group.index];
-        const id = std.fmt.allocPrint(allocator, "{s}.desktop", .{std.mem.sliceTo(&item.app_id, 0)}) catch @panic("switcher desktop id");
+        const id = std.fmt.allocPrint(allocator, "{s}.desktop", .{std.mem.sliceTo(&item.app_id, 0)}) catch |err| oom(err);
         defer allocator.free(id);
         const info = @import("desktop-appinfo.zig").lookup(self.resources, id);
         const name: []const u8 = if (info) |value| value.name else std.mem.sliceTo(&item.title, 0);
-        self.labels[i] = allocator.dupe(u8, name) catch @panic("switcher label");
+        self.labels[i] = allocator.dupe(u8, name) catch |err| oom(err);
         self.label_masks[i] = makeLabel(self, allocator, self.labels[i].?, self.icon_size + 19, scale) catch null;
         const icon = if (info) |value| value.icon else null;
         const size = @as(u32, @intCast(self.icon_size)) * scale;

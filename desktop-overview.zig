@@ -1,6 +1,7 @@
 //! Activities: live window previews, workspace navigation, search and app grid.
 const wire = @import("desktop-surface.zig");
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
 const decode = @import("desktop-decode.zig");
 const Image = raster.Image;
@@ -82,20 +83,20 @@ pub const Overview = struct {
     monitor: raster.IntRect = .{ .x = 0, .y = 0, .width = 1728, .height = 1080 },
 
     fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, path: []const u8) *Overview {
-        const self = allocator.create(Overview) catch @panic("out of memory");
+        const self = allocator.create(Overview) catch |err| oom(err);
         const native = wire.Client.acquire(allocator, io, environ, loop) catch @panic("native overview connection");
         if (native.outputs.items.len == 0) @panic("overview needs an output");
         const wallpaper = decode.file(allocator, io, path, null);
         self.* = .{ .allocator = allocator, .resources = resources, .dash_view = .{ .allocator = allocator, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(allocator, io, environ, loop, resources), .native = native, .surface = null, .wallpaper = wallpaper, .desk = loop.getShared(Desk, Desk.key).? };
-        self.surface = self.createSurface(native.outputs.items[0]) catch @panic("native overview surface");
-        self.background = self.createBackground(native.outputs.items[0]) catch @panic("overview background");
+        self.surface = self.createSurface(native.outputs.items[0]) catch |err| oom(err);
+        self.background = self.createBackground(native.outputs.items[0]) catch |err| oom(err);
         self.launcher.bind();
         self.launcher.search_input.?.client = native;
         self.launcher.overview = self;
         self.launcher.overview_search = true;
-        self.client = Windows.create(allocator, environ, self.desk, resources, self) catch @panic("out of memory");
+        self.client = Windows.create(allocator, environ, self.desk, resources, self) catch |err| oom(err);
         self.listener = .{ .callbacks = .{ .added = mainloop.erase(outputAdded), .removed = mainloop.erase(outputRemoved) }, .data = self };
-        native.subscribe(&self.listener) catch @panic("overview outputs");
+        native.subscribe(&self.listener) catch |err| oom(err);
         return self;
     }
     fn destroy(self: *Overview) void {
@@ -131,7 +132,7 @@ pub const Overview = struct {
             return .{ .mask = self.caption_mask.?, .scale = scale };
         }
         self.clearCaption();
-        const copy = self.allocator.dupe(u8, value) catch return null;
+        const copy = self.allocator.dupe(u8, value) catch |err| oom(err);
         const factor: f64 = @floatFromInt(@max(1, scale));
         var options: text.Renderer.Options = .{ .weight = 700, .size = 14.6666666667, .scale = factor, .line_height = 19 * scale };
         var mask = self.launcher.renderer.renderLayout(self.allocator, copy, options) catch {
@@ -214,10 +215,10 @@ pub const Overview = struct {
                     break;
                 };
                 const title: []const u8 = if (app) |application| application.name else window.title;
-                self.dash_view.add(title, app, window.id, window.icon) catch @panic("out of memory");
+                self.dash_view.add(title, app, window.id, window.icon) catch |err| oom(err);
             }
         };
-        self.dash_view.add("Show Applications", null, null, null) catch @panic("out of memory");
+        self.dash_view.add("Show Applications", null, null, null) catch |err| oom(err);
         self.dash_view.items.items[self.dash_view.items.items.len - 1].show_apps = true;
         self.dash_view.relayout(@intCast(@max(1, self.monitor.width)), @intCast(@max(1, self.monitor.height)));
         self.redrawSelf();
@@ -860,13 +861,13 @@ pub const Overview = struct {
     fn emitPreview(self: *Overview, window: *Window, rect: Rect, clip: Rect, origin_x: f64, origin_y: f64, opacity: f64) void {
         const values = [_]f64{ rect.x + origin_x, rect.y + origin_y, rect.width, rect.height, clip.x + origin_x, clip.y + origin_y, clip.width, clip.height, opacity };
         const preview = @import("desktop-compositor.zig").Preview.init(window.id, values) orelse return;
-        self.previews.append(self.allocator, preview) catch {};
+        self.previews.append(self.allocator, preview) catch |err| oom(err);
     }
     fn emitWorkspacePreviews(self: *Overview, windows: []const *Window, workspace: usize, card: Rect, origin_x: f64, origin_y: f64) void {
         self.window_paints.clearRetainingCapacity();
         for (windows) |window| {
             if (window.workspace != workspace) continue;
-            self.window_paints.append(self.allocator, .{ .window = window, .rect = .{}, .hovered = false }) catch @panic("out of memory");
+            self.window_paints.append(self.allocator, .{ .window = window, .rect = .{}, .hovered = false }) catch |err| oom(err);
         }
         std.mem.sort(WindowPaint, self.window_paints.items, {}, WindowPaint.below);
         const sx = card.width / @as(f64, @floatFromInt(self.monitor.width));
@@ -1011,9 +1012,9 @@ pub const Overview = struct {
         self.picker_layout.items.clearRetainingCapacity();
         for (client.windows.items, 0..) |window, index| {
             if (window.workspace != workspace_index) continue;
-            self.picker_layout.items.append(self.allocator, .{ .geometry = window.geometry, .index = index }) catch @panic("out of memory");
+            self.picker_layout.items.append(self.allocator, .{ .geometry = window.geometry, .index = index }) catch |err| oom(err);
         }
-        self.picker_layout.compute(self.allocator, @floatFromInt(self.monitor.height), .{ .width = @floatFromInt(self.monitor.width), .height = @floatFromInt(self.monitor.height - 32) }, .{ .width = container_width, .height = height }) catch @panic("out of memory");
+        self.picker_layout.compute(self.allocator, @floatFromInt(self.monitor.height), .{ .width = @floatFromInt(self.monitor.width), .height = @floatFromInt(self.monitor.height - 32) }, .{ .width = container_width, .height = height }) catch |err| oom(err);
         self.window_paints.clearRetainingCapacity();
         for (self.picker_layout.items.items) |item| {
             const index = item.index;
@@ -1032,7 +1033,7 @@ pub const Overview = struct {
                 .height = window.geometry.height * sy,
             };
             const r = Rect{ .x = start.x + (x - start.x) * ease, .y = start.y + (y - start.y) * ease, .width = start.width + (w - start.width) * ease, .height = start.height + (h - start.height) * ease };
-            self.window_paints.append(self.allocator, .{ .window = window, .rect = r, .hovered = workspace_index == client.current and self.hover == index }) catch @panic("out of memory");
+            self.window_paints.append(self.allocator, .{ .window = window, .rect = r, .hovered = workspace_index == client.current and self.hover == index }) catch |err| oom(err);
         }
         std.mem.sort(WindowPaint, self.window_paints.items, {}, WindowPaint.below);
         for (self.window_paints.items) |item| {
@@ -1155,7 +1156,7 @@ const Windows = struct {
         for (snapshot.windows.items, 0..) |*placed, stacking| {
             const known = self.find(placed.identifier());
             const window = known orelse created: {
-                const window = self.allocator.create(Window) catch return false;
+                const window = self.allocator.create(Window) catch |err| oom(err);
                 window.* = .{ .windows = self };
                 window.id = self.allocator.dupe(u8, placed.identifier()) catch {
                     self.allocator.destroy(window);
@@ -1198,7 +1199,7 @@ const Windows = struct {
 
 fn setString(allocator: std.mem.Allocator, slot: *[]const u8, value: []const u8) void {
     if (slot.*.len > 0) allocator.free(slot.*);
-    slot.* = allocator.dupe(u8, value) catch "";
+    slot.* = allocator.dupe(u8, value) catch |err| oom(err);
 }
 
 test "overview snapshots add, rename and remove windows and track stacking without changing picker order" {

@@ -1,5 +1,6 @@
 //! Application discovery, search and selection for the launcher.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const keyboard = @import("desktop-xkb.zig");
@@ -30,8 +31,8 @@ pub const Launcher = struct {
     visible_window: bool = false,
     overview: ?*Overview = null,
     search_input: ?*input.Entry = null,
-    entries: std.array_list.Managed(*Entry),
-    visible: std.array_list.Managed(*Entry),
+    entries: std.ArrayList(*Entry) = .empty,
+    visible: std.ArrayList(*Entry) = .empty,
     query: []u8,
     renderer: shaping.Renderer,
     search_view: view.Search = .{},
@@ -51,7 +52,7 @@ pub const Launcher = struct {
     wheel_time: u32 = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) Launcher {
-        return .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupe(u8, "") catch @panic("out of memory"), .status = allocator.dupe(u8, "") catch @panic("out of memory") };
+        return .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .query = allocator.dupe(u8, "") catch |err| oom(err), .status = allocator.dupe(u8, "") catch |err| oom(err) };
     }
     pub fn bind(self: *Launcher) void {
         if (self.search_input == null) {
@@ -75,8 +76,8 @@ pub const Launcher = struct {
         self.overview = null;
         if (self.search_input) |entry_input| entry_input.destroy();
         self.freeEntries();
-        self.entries.deinit();
-        self.visible.deinit();
+        self.entries.deinit(self.allocator);
+        self.visible.deinit(self.allocator);
         self.renderer.deinit();
         self.search_view.deinit(self.allocator);
         self.allocator.free(self.status);
@@ -101,7 +102,7 @@ pub const Launcher = struct {
         const folded = try std.ascii.allocLowerString(self.allocator, info.name);
         errdefer self.allocator.free(folded);
         item.* = .{ .info = info, .name = info.name, .folded = folded };
-        try self.entries.append(item);
+        try self.entries.append(self.allocator, item);
     }
     pub fn load(self: *Launcher) !void {
         for (self.resources.apps()) |info| try self.add(info);
@@ -118,18 +119,18 @@ pub const Launcher = struct {
         try entry_input.insert(value);
     }
     pub fn setMessage(self: *Launcher, value: []const u8) void {
-        const owned = self.allocator.dupe(u8, value) catch return;
+        const owned = self.allocator.dupe(u8, value) catch |err| oom(err);
         self.allocator.free(self.status);
         self.status = owned;
         self.redraw();
     }
     pub fn refresh(self: *Launcher) void {
-        const folded = std.ascii.allocLowerString(self.allocator, self.searchText()) catch @panic("out of memory");
+        const folded = std.ascii.allocLowerString(self.allocator, self.searchText()) catch |err| oom(err);
         self.allocator.free(self.query);
         self.query = folded;
         self.visible.clearRetainingCapacity();
         for (self.entries.items) |item| if (rank(item.folded, self.query) < 2) {
-            self.visible.append(item) catch @panic("out of memory");
+            self.visible.append(self.allocator, item) catch |err| oom(err);
         };
         std.mem.sort(*Entry, self.visible.items, self.query, struct {
             fn less(query: []u8, left: *Entry, right: *Entry) bool {
@@ -452,7 +453,7 @@ pub fn paintRegionOpacity(allocator: std.mem.Allocator, target: raster.Buffer, s
     const factor: f64 = @floatFromInt(scale);
     const px = region.x * factor;
     const py = region.y * factor;
-    const pixels = allocator.alloc(u32, @as(usize, width) * height) catch return;
+    const pixels = allocator.alloc(u32, @as(usize, width) * height) catch |err| oom(err);
     defer allocator.free(pixels);
     @memset(pixels, 0);
     const buffer: raster.Buffer = .{ .pixels = pixels, .width = width, .height = height };

@@ -1,5 +1,6 @@
 //! One settings window with Wi-Fi, Network, Sound, and Power pages.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 pub const Sound = struct {
@@ -247,7 +248,7 @@ const input = @import("desktop-input.zig");
 const raster = @import("desktop-raster.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 fn z(allocator: std.mem.Allocator, value: []const u8) []u8 {
-    return allocator.dupe(u8, value) catch @panic("out of memory");
+    return allocator.dupe(u8, value) catch |err| oom(err);
 }
 pub const Mode = enum { sound, network, power };
 pub const Settings = struct {
@@ -272,7 +273,7 @@ pub const Settings = struct {
     dynamic_start: usize = 0,
     initial_page: bool = true,
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, shared: *devices.Service) *Settings {
-        const self = allocator.create(Settings) catch @panic("out of memory");
+        const self = allocator.create(Settings) catch |err| oom(err);
         const ui = native.Form.create(allocator, io, environ, loop, resources, "Settings", self, mainloop.erase(action), mainloop.erase(fieldChanged)) catch @panic("out of memory");
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .window = ui.window, .ui = ui, .devices = shared, .message = undefined, .manual = undefined, .password = undefined };
         self.manual = self.add(.entry, "Wi-Fi network name", false);
@@ -364,7 +365,7 @@ pub const Settings = struct {
         self.ui.expanded = null;
         self.mode = mode;
         if (mode == .sound) {
-            if (self.sound == null) self.sound = Sound.create(self.allocator, self.window, self, self.devices.audio_service) catch @panic("out of memory");
+            if (self.sound == null) self.sound = Sound.create(self.allocator, self.window, self, self.devices.audio_service) catch |err| oom(err);
             self.ui.layout = &@import("desktop-preferences-view.zig").reset;
             self.ui.painter = &paintSound;
         } else {
@@ -547,10 +548,10 @@ pub const Settings = struct {
     }
     fn addNetworkRow(self: *Settings, title: []const u8, row: network_view.Row) void {
         var next = row;
-        next.key = self.allocator.dupe(u8, row.key) catch @panic("out of memory");
+        next.key = self.allocator.dupe(u8, row.key) catch |err| oom(err);
         next.item = self.ui.add(.button, title, false) catch @panic("out of memory");
         if (self.view.page == .saved) next.remove = self.ui.add(.button, "Forget", false) catch @panic("out of memory");
-        self.rows.append(self.allocator, next) catch @panic("out of memory");
+        self.rows.append(self.allocator, next) catch |err| oom(err);
     }
     fn rebuildRows(self: *Settings, state: *const network.State) void {
         const query = self.ui.get(self.view.query).value();
@@ -559,7 +560,7 @@ pub const Settings = struct {
             defer seen.deinit();
             for (state.access_points.items) |ap| {
                 if (ap.ssid.len == 0 or seen.contains(ap.ssid)) continue;
-                seen.put(ap.ssid, {}) catch @panic("out of memory");
+                seen.put(ap.ssid, {}) catch |err| oom(err);
                 if (std.ascii.findIgnoreCase(ap.ssid, query) == null) continue;
                 self.addNetworkRow(ap.ssid, .{ .item = 0, .key = ap.path, .kind = .access_point, .icon = network.wifiIcon(ap.strength), .subtitle = if (ap.connected) "Connected" else "", .connected = ap.connected, .secure = ap.passwordRequired(), .strength = ap.strength });
             }

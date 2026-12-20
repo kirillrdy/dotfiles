@@ -3,6 +3,7 @@
 const native = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const audio = @import("desktop-audio.zig");
@@ -91,7 +92,7 @@ pub const Server = struct {
             std.log.err("desktop-osd: {s}", .{@errorName(err)});
             return;
         };
-        self.overlays.append(self.allocator, overlay) catch @panic("out of memory");
+        self.overlays.append(self.allocator, overlay) catch |err| oom(err);
         if (self.hide_timer != 0) overlay.show(self.last_kind, self.last_state);
     }
     fn changed(self: *Server, output: *native.Output) void {
@@ -116,7 +117,7 @@ pub const Server = struct {
             }
         }
         if (self.queue.items.len == 64) return false;
-        self.queue.append(self.allocator, work) catch @panic("out of memory");
+        self.queue.append(self.allocator, work) catch |err| oom(err);
         self.next();
         return true;
     }

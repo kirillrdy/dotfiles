@@ -3,6 +3,7 @@
 //! the local time zone and the icon theme. `main` creates one
 //! with its allocator and `std.Io` and passes it to the components that need it.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const paths = @import("desktop-paths.zig");
 const icons = @import("desktop-icons.zig");
 const mime = @import("desktop-mime.zig");
@@ -37,7 +38,7 @@ pub const Resources = struct {
     }
 
     fn loadDirs(self: *Resources) paths.Dirs {
-        return paths.Dirs.load(self.allocator, self.io, self.environ) catch @panic("out of memory");
+        return paths.Dirs.load(self.allocator, self.io, self.environ) catch |err| oom(err);
     }
 
     pub fn mimeDatabase(self: *Resources) ?*const mime.Database {

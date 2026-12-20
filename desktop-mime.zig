@@ -3,6 +3,7 @@
 //! g_content_type_from_mime_type: weighted file name globs, magic sniffing,
 //! aliases and the subclass hierarchy.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const paths = @import("desktop-paths.zig");
 
 pub const unknown = "application/octet-stream";
@@ -74,7 +75,7 @@ pub const Database = struct {
     fn read(self: *Database, gpa: std.mem.Allocator, io: std.Io, directory: []const u8, name: []const u8) ?[]u8 {
         var buffer: [std.fs.max_path_bytes]u8 = undefined;
         const path = std.fmt.bufPrint(&buffer, "{s}/{s}", .{ directory, name }) catch return null;
-        self.files.ensureUnusedCapacity(gpa, 1) catch return null;
+        self.files.ensureUnusedCapacity(gpa, 1) catch |err| oom(err);
         const data = paths.readFile(gpa, io, path, 64 << 20) catch return null;
         self.files.appendAssumeCapacity(data);
         return data;

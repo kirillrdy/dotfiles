@@ -3,6 +3,7 @@ const native = @import("desktop-surface.zig");
 const banner = @import("desktop-notification-banner.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const Image = @import("desktop-raster.zig").Image;
 const view = banner;
 const mainloop = @import("desktop-loop");
@@ -100,7 +101,7 @@ pub const Service = struct {
     }
 
     pub fn subscribe(self: *Service, listener: *widgets.Module) void {
-        self.listeners.append(self.allocator, listener) catch @panic("out of memory");
+        self.listeners.append(self.allocator, listener) catch |err| oom(err);
     }
     pub fn unsubscribe(self: *Service, listener: *widgets.Module) void {
         for (self.listeners.items, 0..) |entry, i| if (entry == listener) {
@@ -500,7 +501,7 @@ fn imageHint(allocator: std.mem.Allocator, io: std.Io, hints: Hints) ?Image {
     }
     const value = hintString(hints, "image-path") orelse return null;
     const files = @import("desktop-paths.zig");
-    const file = (if (std.mem.startsWith(u8, value, "file://")) files.pathFromUri(allocator, value) else allocator.dupe(u8, value) catch null) orelse return null;
+    const file = (if (std.mem.startsWith(u8, value, "file://")) files.pathFromUri(allocator, value) else allocator.dupe(u8, value) catch |err| oom(err)) orelse return null;
     defer allocator.free(file);
     if (std.fs.path.isAbsolute(file)) return @import("desktop-decode.zig").file(allocator, io, file, 48);
     return null;
@@ -565,7 +566,7 @@ pub fn send(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proces
             return false;
         }
     };
-    const app = allocator.dupe(u8, note.app) catch return;
+    const app = allocator.dupe(u8, note.app) catch |err| oom(err);
     const icon = allocator.dupe(u8, note.icon) catch {
         allocator.free(app);
         return;

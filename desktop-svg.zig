@@ -4,6 +4,7 @@
 //! opacity, `use`, embedded PNG images, `feColorMatrix` filters and GTK's
 //! symbolic icon recoloring. Text, markers and other filters are not drawn.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const vec = @import("desktop-path.zig");
 const png = @import("desktop-png.zig");
 
@@ -1283,7 +1284,7 @@ const Renderer = struct {
         if (depth > max_depth) return null;
         if (self.boxes.get(node)) |cached| return cached;
         const box = self.computeBbox(node, depth);
-        self.boxes.put(self.gpa, node, box) catch {};
+        self.boxes.put(self.gpa, node, box) catch |err| oom(err);
         return box;
     }
 

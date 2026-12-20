@@ -1,5 +1,6 @@
 //! Panel data and actions, with shared native popup controllers.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const panel_data = @import("desktop-panel-data.zig");
 const power_backend = @import("desktop-power.zig");
 const raster = @import("desktop-raster.zig");
@@ -287,7 +288,7 @@ pub fn update(m: *Module, value: panel_data.Update) void {
         };
     } else if (value.items) |items| changed = setItems(m.allocator, &m.view, items);
     if (m.tooltip) |text| m.allocator.free(text);
-    m.tooltip = m.allocator.dupe(u8, value.tooltip) catch null;
+    m.tooltip = m.allocator.dupe(u8, value.tooltip) catch |err| oom(err);
     if (m.view.usage) {
         if (setWindows(&m.view, value.windows)) changed = true;
         setUsage(m.allocator, &m.usage, value);
@@ -302,9 +303,9 @@ fn initCommon(m: *Module, options: Options, devices: *@import("desktop-devices.z
     } else if (m.view.usage) {
         const icon = panel_data.usageIcon(options.source);
         _ = setItems(m.allocator, &m.view, &.{.{ .icon = icon, .text = "…" }});
-        m.tooltip = std.fmt.allocPrint(m.allocator, "Loading {s} usage…", .{if (std.mem.eql(u8, options.source, "claude")) "Claude" else "Antigravity"}) catch null;
+        m.tooltip = std.fmt.allocPrint(m.allocator, "Loading {s} usage…", .{if (std.mem.eql(u8, options.source, "claude")) "Claude" else "Antigravity"}) catch |err| oom(err);
         m.usage.checked.set(m.allocator, "Loading…");
-        m.usage_menu = UsagePopup.create(m) catch @panic("cannot create usage popup");
+        m.usage_menu = UsagePopup.create(m) catch |err| oom(err);
     } else if (m.status) {
         m.quick = quick.Controls.create(m.allocator, m.io, m.environ, m.loop, m.resources, devices);
         const controls = m.quick.?;
@@ -319,7 +320,7 @@ fn initCommon(m: *Module, options: Options, devices: *@import("desktop-devices.z
     m.source = options.source;
 }
 pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, devices: *@import("desktop-devices.zig").Service, panel: ?*Panel) *Module {
-    const m = allocator.create(Module) catch @panic("out of memory");
+    const m = allocator.create(Module) catch |err| oom(err);
     m.* = .{
         .allocator = allocator,
         .io = io,

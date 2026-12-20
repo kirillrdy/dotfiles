@@ -6,6 +6,7 @@
 //! modifier mapping through interpret statements, and key repeat. Modifier
 //! state comes from the compositor, so key actions are not interpreted.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const tables = @import("keysym-tables");
 
 const NoSymbol: u32 = 0;
@@ -724,9 +725,9 @@ pub const ComposeTable = struct {
         defer for (candidates[1..]) |candidate| if (candidate) |path| gpa.free(path);
         if (environ.get("XCOMPOSEFILE")) |path| candidates[0] = path;
         if (environ.get("XDG_CONFIG_HOME")) |config| {
-            if (config.len > 0 and config[0] == '/') candidates[1] = std.fmt.allocPrint(gpa, "{s}/XCompose", .{config}) catch null;
-        } else if (home) |h| candidates[1] = std.fmt.allocPrint(gpa, "{s}/.config/XCompose", .{h}) catch null;
-        if (home) |h| candidates[2] = std.fmt.allocPrint(gpa, "{s}/.XCompose", .{h}) catch null;
+            if (config.len > 0 and config[0] == '/') candidates[1] = std.fmt.allocPrint(gpa, "{s}/XCompose", .{config}) catch |err| oom(err);
+        } else if (home) |h| candidates[1] = std.fmt.allocPrint(gpa, "{s}/.config/XCompose", .{h}) catch |err| oom(err);
+        if (home) |h| candidates[2] = std.fmt.allocPrint(gpa, "{s}/.XCompose", .{h}) catch |err| oom(err);
         const context: Context = .{ .io = io, .environ = environ, .locale_dir = locale_dir, .locale = locale };
         for (candidates) |candidate| if (candidate) |path| {
             if (self.readFile(path, context, 0)) return self;
@@ -755,12 +756,12 @@ pub const ComposeTable = struct {
             const file = self.lookup(allocator, "compose.dir", name, true) orelse self.lookup(allocator, "compose.dir", "en_US.UTF-8", true) orelse return null;
             if (file.len > 0 and file[0] == '/') return file;
             defer allocator.free(file);
-            return std.fmt.allocPrint(allocator, "{s}/{s}", .{ self.locale_dir, file }) catch null;
+            return std.fmt.allocPrint(allocator, "{s}/{s}", .{ self.locale_dir, file }) catch |err| oom(err);
         }
 
         /// Caller owns the returned name.
         fn lookup(self: Context, allocator: std.mem.Allocator, registry: []const u8, name: []const u8, right_to_left: bool) ?[]const u8 {
-            const path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ self.locale_dir, registry }) catch return null;
+            const path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ self.locale_dir, registry }) catch |err| oom(err);
             defer allocator.free(path);
             const data = std.Io.Dir.cwd().readFileAlloc(self.io, path, allocator, .limited(8 * 1024 * 1024)) catch return null;
             defer allocator.free(data);
@@ -774,8 +775,8 @@ pub const ComposeTable = struct {
                 if (rest.len > 0 and rest[0] == ':') rest = rest[1..];
                 rest = std.mem.trim(u8, rest, " \t");
                 const right = rest[0 .. std.mem.indexOfAny(u8, rest, " \t") orelse rest.len];
-                if (right_to_left and std.mem.eql(u8, right, name)) return allocator.dupe(u8, left) catch null;
-                if (!right_to_left and std.mem.eql(u8, left, name)) return allocator.dupe(u8, right) catch null;
+                if (right_to_left and std.mem.eql(u8, right, name)) return allocator.dupe(u8, left) catch |err| oom(err);
+                if (!right_to_left and std.mem.eql(u8, left, name)) return allocator.dupe(u8, right) catch |err| oom(err);
             }
             return null;
         }
@@ -867,7 +868,7 @@ pub const ComposeTable = struct {
         var i: usize = 0;
         while (i < path.len) : (i += 1) {
             if (path[i] != '%' or i + 1 >= path.len) {
-                out.append(allocator, path[i]) catch return null;
+                out.append(allocator, path[i]) catch |err| oom(err);
                 continue;
             }
             i += 1;
@@ -877,15 +878,15 @@ pub const ComposeTable = struct {
                 'L' => {
                     const file = context.localeFile(allocator) orelse return null;
                     defer allocator.free(file);
-                    out.appendSlice(allocator, file) catch return null;
+                    out.appendSlice(allocator, file) catch |err| oom(err);
                     continue;
                 },
                 'S' => context.locale_dir,
                 else => return null,
             };
-            out.appendSlice(allocator, piece) catch return null;
+            out.appendSlice(allocator, piece) catch |err| oom(err);
         }
-        return out.toOwnedSlice(allocator) catch null;
+        return out.toOwnedSlice(allocator) catch |err| oom(err);
     }
 };
 

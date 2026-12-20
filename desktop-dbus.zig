@@ -6,6 +6,7 @@
 //! (variants). The runtime has no GLib dependency; callers drive it from any
 //! event loop through `getFd`, `readAndDispatch` and `expire`.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const xml_scan = @import("xml");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
@@ -883,7 +884,7 @@ const NameWatch = struct {
     fn setOwner(self: *NameWatch, value: []const u8) void {
         const allocator = self.connection.allocator;
         if (self.owner) |old| allocator.free(old);
-        self.owner = if (value.len == 0) null else allocator.dupe(u8, value) catch null;
+        self.owner = if (value.len == 0) null else allocator.dupe(u8, value) catch |err| oom(err);
     }
 };
 
@@ -1627,7 +1628,7 @@ pub const NameWatcher = struct {
         const allocator = self.connection.allocator;
         if (owner) |value| {
             if (self.owner) |old| if (std.mem.eql(u8, old, value)) return;
-            const copy = allocator.dupe(u8, value) catch return;
+            const copy = allocator.dupe(u8, value) catch |err| oom(err);
             if (self.owner) |old| allocator.free(old);
             self.owner = copy;
             self.appeared(self.context, copy);

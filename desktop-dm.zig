@@ -4,6 +4,7 @@
 //! directly over D-Bus, unlocks desktop-secrets, and runs `desktop-zig.service`
 //! under `systemd --user`.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const users = @import("desktop-users.zig");
 const dbus = @import("dbus");
@@ -162,11 +163,11 @@ fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, username: []const u8,
     if (uid == 0 or password.len == 0) return;
     var env = std.process.Environ.Map.init(allocator);
     defer env.deinit();
-    env.put("HOME", home) catch return;
-    env.put("XDG_RUNTIME_DIR", runtime_dir) catch return;
+    env.put("HOME", home) catch |err| oom(err);
+    env.put("XDG_RUNTIME_DIR", runtime_dir) catch |err| oom(err);
     var bus_buf: [96]u8 = undefined;
     if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.put("DBUS_SESSION_BUS_ADDRESS", bus_addr) catch return else |_| {}
-    env.put("XDG_SESSION_ID", session_id) catch return;
+    env.put("XDG_SESSION_ID", session_id) catch |err| oom(err);
     const envp = env.createPosixBlock(allocator, .{}) catch return;
     defer envp.deinit(allocator);
 

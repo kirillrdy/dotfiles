@@ -1,5 +1,6 @@
 //! Native idle locking and logind suspend coordination. All callbacks run on the MainLoop.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const Desk = @import("desktop-compositor.zig").Desk;
 const mainloop = @import("desktop-loop");
@@ -31,7 +32,7 @@ const Call = struct {
     source: ?*dbus.Source = null,
     serial: u32 = 0,
     fn create(self: *Service) *Call {
-        const call = self.allocator.create(Call) catch @panic("out of memory");
+        const call = self.allocator.create(Call) catch |err| oom(err);
         self.refs += 1;
         call.* = .{ .service = self, .epoch = self.epoch, .sleep_serial = self.sleep_serial };
         return call;
@@ -231,7 +232,7 @@ pub const Service = struct {
     }
     fn appeared(self: *Service, owner: []const u8) void {
         self.resetOwner();
-        self.owner = self.allocator.dupe(u8, owner) catch @panic("out of memory");
+        self.owner = self.allocator.dupe(u8, owner) catch |err| oom(err);
         const connection = self.bus.?.connection;
         self.sleep_signal = connection.subscribe(self.owner.?, login_interface, "PrepareForSleep", login_path, mainloop.erase(prepare), self) catch 0;
         self.acquire();
@@ -356,7 +357,7 @@ pub const Service = struct {
                 if (self.screensaver_serial == 0) self.screensaver_serial = 1;
                 cookie = self.screensaver_serial;
             }
-            const owned_sender = self.allocator.dupe(u8, caller) catch return connection.replyError(message, "org.freedesktop.DBus.Error.LimitsExceeded", "Too many idle inhibitors") catch {};
+            const owned_sender = self.allocator.dupe(u8, caller) catch |err| oom(err);
             self.screensaver_inhibitors.append(self.allocator, .{ .cookie = cookie, .sender = owned_sender }) catch {
                 self.allocator.free(owned_sender);
                 return connection.replyError(message, "org.freedesktop.DBus.Error.LimitsExceeded", "Too many idle inhibitors") catch {};

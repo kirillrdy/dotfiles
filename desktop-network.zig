@@ -1,5 +1,6 @@
 //! Shared, event-driven network state via systemd-networkd and iwd on the system bus.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 
@@ -28,7 +29,7 @@ const agent_xml =
 ;
 
 fn z(allocator: std.mem.Allocator, value: []const u8) []u8 {
-    return allocator.dupe(u8, value) catch @panic("out of memory");
+    return allocator.dupe(u8, value) catch |err| oom(err);
 }
 
 fn text(allocator: std.mem.Allocator, proxy: *const objects.Interface, key: []const u8) []u8 {
@@ -337,7 +338,7 @@ pub const Service = struct {
                 .path = z(self.allocator, entry[0].value),
                 // iwd reports dBm * 100; -90..-30 dBm maps to 0..100.
                 .strength = @intCast(@divTrunc(std.math.clamp(@as(i32, entry[1]), -9000, -3000) + 9000, 60)),
-            }) catch @panic("out of memory");
+            }) catch |err| oom(err);
         }
         self.scheduleRebuild();
     }
@@ -395,14 +396,14 @@ pub const Service = struct {
         for (parsed[0]) |entry| {
             const iface_name = entry[1];
             if (std.mem.eql(u8, iface_name, "lo")) continue;
-            const fetch = self.allocator.create(LinkFetch) catch @panic("out of memory");
+            const fetch = self.allocator.create(LinkFetch) catch |err| oom(err);
             fetch.* = .{
                 .service = self,
                 .path = z(self.allocator, entry[2].value),
                 .interface = z(self.allocator, iface_name),
                 .epoch = self.link_epoch,
             };
-            self.link_fetches.append(self.allocator, fetch) catch @panic("out of memory");
+            self.link_fetches.append(self.allocator, fetch) catch |err| oom(err);
             fetch.serial = bus.connection.call(.{
                 .destination = networkd_name,
                 .path = fetch.path,
@@ -449,7 +450,7 @@ pub const Service = struct {
             .interface = z(self.allocator, fetch.interface),
             .operational_state = z(self.allocator, op_state),
             .connected = connected,
-        }) catch @panic("out of memory");
+        }) catch |err| oom(err);
         self.scheduleRebuild();
     }
 
@@ -501,7 +502,7 @@ pub const Service = struct {
                     .security = Security.parse(textSlice(net, "Type")),
                     .connected = connected,
                     .known = if (known_str.len > 0) z(allocator, known_str) else null,
-                }) catch @panic("out of memory");
+                }) catch |err| oom(err);
             }
 
             std.mem.sort(AccessPoint, self.state.access_points.items, {}, struct {
@@ -519,7 +520,7 @@ pub const Service = struct {
                     .title = text(allocator, known, "Name"),
                     .kind = text(allocator, known, "Type"),
                     .active = connected_known.len > 0 and std.mem.eql(u8, connected_known, obj.path),
-                }) catch @panic("out of memory");
+                }) catch |err| oom(err);
             }
         }
 
@@ -534,7 +535,7 @@ pub const Service = struct {
                 .is_wifi = is_wifi,
                 .operational_state = z(allocator, link.operational_state),
                 .connected = link.connected,
-            }) catch @panic("out of memory");
+            }) catch |err| oom(err);
         }
 
         if (!self.closing) self.owner.networkChanged();
@@ -622,7 +623,7 @@ const Operation = struct {
                     op.target_path = z(allocator, req.network_path);
                 }
                 if (req.password.len > 0) {
-                    op.passphrase = allocator.dupe(u8, req.password) catch return op.finish(.{ .failure = "Out of memory" });
+                    op.passphrase = allocator.dupe(u8, req.password) catch |err| oom(err);
                     op.introspection = dbus.Introspection.parse(allocator, agent_xml) catch return op.finish(.{ .failure = "Agent setup failed" });
                     op.agent_reg = conn.exportObject(iwd_agent_path, &op.introspection.?.interfaces[0], mainloop.erase(agentMethod), null, op) catch return op.finish(.{ .failure = "Agent export failed" });
                     op.serial = conn.call(.{ .destination = iwd_name, .path = iwd_agent_manager_path, .interface = iwd_agent_manager_iface, .member = "RegisterAgent" }, .{dbus.ObjectPath{ .value = iwd_agent_path }}, 15_000, mainloop.erase(agentRegistered), op) catch return op.finish(.{ .failure = "RegisterAgent failed" });
@@ -687,7 +688,7 @@ const Operation = struct {
 
     fn fail(self: *Operation, text_msg: []const u8) void {
         const allocator = self.allocator;
-        const copy = allocator.dupe(u8, text_msg) catch return self.finish(.{ .failure = "Operation failed" });
+        const copy = allocator.dupe(u8, text_msg) catch |err| oom(err);
         defer allocator.free(copy);
         self.finish(.{ .failure = copy });
     }
@@ -814,7 +815,7 @@ const objects = struct {
 
         fn appeared(self: *Manager, owner: []const u8) void {
             self.reset();
-            self.owner = self.allocator.dupe(u8, owner) catch null;
+            self.owner = self.allocator.dupe(u8, owner) catch |err| oom(err);
             self.serial = self.connection.call(.{ .destination = iwd_name, .path = iwd_root, .interface = "org.freedesktop.DBus.ObjectManager", .member = "GetManagedObjects" }, .{}, 25000, mainloop.erase(listed), self) catch 0;
             self.service.iwdEvent(true);
         }
@@ -905,9 +906,9 @@ const objects = struct {
                 } else for (args[2]) |key| {
                     if (std.mem.eql(u8, key, value.key)) break true;
                 } else false;
-                if (!replaced) merged.append(self.allocator, value) catch return;
+                if (!replaced) merged.append(self.allocator, value) catch |err| oom(err);
             }
-            merged.appendSlice(self.allocator, args[1].entries) catch return;
+            merged.appendSlice(self.allocator, args[1].entries) catch |err| oom(err);
             const fresh = dbus.cloneProperties(self.allocator, .{ .entries = merged.items }) catch return;
             self.replace(entry, fresh);
             self.service.iwdEvent(false);

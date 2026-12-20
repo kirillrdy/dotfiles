@@ -1,5 +1,6 @@
 //! Opt-in Wayland input for native surfaces. Passive clients never bind seats.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const wl = @import("wayland-client");
 const native = @import("desktop-surface.zig");
 const keyboard = @import("desktop-xkb.zig");
@@ -38,7 +39,7 @@ pub const Seat = struct {
     pub fn bindClipboard(self: *Seat) void {
         if (self.clipboard != null) return;
         const manager = self.client.clipboard_manager orelse return;
-        self.clipboard = @import("desktop-clipboard.zig").Device.create(self, manager) catch null;
+        self.clipboard = @import("desktop-clipboard.zig").Device.create(self, manager) catch |err| oom(err);
     }
     pub fn bindCursorShape(self: *Seat) void {
         if (self.cursor_shape != null) return;

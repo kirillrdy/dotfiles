@@ -6,6 +6,7 @@
 //! callers keep ownership of theirs; descriptors received in events belong
 //! to the handler.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const cmsg = std.Io.net.cmsg;
@@ -408,7 +409,7 @@ pub const Connection = struct {
                 const payload = incoming.decode(struct { id: u32 }, "u") catch return self.fail(error.Protocol);
                 if (payload.id < server_base and payload.id > 1 and payload.id < self.client.items.len and self.client.items[payload.id] != null) {
                     self.client.items[payload.id] = null;
-                    self.free.append(self.allocator, payload.id) catch {};
+                    self.free.append(self.allocator, payload.id) catch |err| oom(err);
                 }
             },
             else => {},

@@ -3,6 +3,7 @@
 //! the GPU (desktop-vulkan.zig) into dmabufs registered as framebuffers;
 //! dumb buffers only hold the cursor.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const compositor = @import("desktop-compositor.zig");
 
@@ -842,7 +843,7 @@ pub const Card = struct {
         var header: Connector = .{ .connector_id = id };
         if (!call(self.fd, ioctl.get_connector, &header)) return null;
         for (0..4) |_| {
-            const modes = allocator.alloc(ModeInfo, header.count_modes) catch return null;
+            const modes = allocator.alloc(ModeInfo, header.count_modes) catch |err| oom(err);
             const encoders = allocator.alloc(u32, header.count_encoders) catch {
                 allocator.free(modes);
                 return null;
@@ -864,7 +865,7 @@ pub const Card = struct {
         var result: Planes = .{};
         var resources: PlaneResources = .{};
         if (!call(self.fd, ioctl.get_plane_resources, &resources) or resources.count_planes == 0) return result;
-        const ids = self.allocator.alloc(u32, resources.count_planes) catch return result;
+        const ids = self.allocator.alloc(u32, resources.count_planes) catch |err| oom(err);
         defer self.allocator.free(ids);
         resources = .{ .plane_id_ptr = @intFromPtr(ids.ptr), .count_planes = @intCast(ids.len) };
         if (!call(self.fd, ioctl.get_plane_resources, &resources)) return result;
@@ -934,7 +935,7 @@ pub const Card = struct {
         if (!self.modifiers or blob_id == 0) return out[0..0];
         var request: GetBlob = .{ .blob_id = blob_id };
         if (!call(self.fd, ioctl.get_blob, &request) or request.length == 0) return out[0..0];
-        const data = self.allocator.alloc(u8, request.length) catch return out[0..0];
+        const data = self.allocator.alloc(u8, request.length) catch |err| oom(err);
         defer self.allocator.free(data);
         request.data = @intFromPtr(data.ptr);
         if (!call(self.fd, ioctl.get_blob, &request) or request.length > data.len) return out[0..0];

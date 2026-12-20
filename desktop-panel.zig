@@ -1,5 +1,6 @@
 //! Native Wayland layer-shell panel hosting native pixel views.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");
 const raster = @import("desktop-raster.zig");
 const wire = @import("desktop-surface.zig");
@@ -42,7 +43,7 @@ pub const Panel = struct {
             const module = widgets.init(self.app.allocator, self.app.io, self.app.environ, self.app.loop, self.app.resources, option, self.app.devices, self);
             module.refresh = self.app.refresh;
             if (self.app.notices) |notices| widgets.attachNotifications(module, notices);
-            self.slots.append(self.app.allocator, .{ .module = module }) catch @panic("out of memory");
+            self.slots.append(self.app.allocator, .{ .module = module }) catch |err| oom(err);
         }
         return count;
     }
@@ -116,7 +117,7 @@ pub const Panel = struct {
             const mod_h = target.height;
             const needed = mod_w * mod_h;
             if (needed == 0) continue;
-            if (self.pixels.items.len < needed) self.pixels.resize(self.app.allocator, needed) catch continue;
+            if (self.pixels.items.len < needed) self.pixels.resize(self.app.allocator, needed) catch |err| oom(err);
             const buf = self.pixels.items[0..needed];
             slot.module.view.paint(.{ .pixels = buf, .width = mod_w, .height = mod_h });
             const dest_x: i32 = @intFromFloat(@round(slot.x * @as(f64, @floatFromInt(factor))));
@@ -219,7 +220,7 @@ pub const Panel = struct {
                 self.hideTooltip();
             } else if (!std.mem.eql(u8, self.tooltip_text, text)) {
                 self.hideTooltip();
-                self.tooltip_text = self.app.allocator.dupe(u8, text) catch return;
+                self.tooltip_text = self.app.allocator.dupe(u8, text) catch |err| oom(err);
                 self.tooltip_owned = true;
                 self.tooltip_x = @intFromFloat(@round(x));
                 self.app.loop.after(&self.tooltip_timer, 500, self, onTooltipTimer);
@@ -355,7 +356,7 @@ pub const Service = struct {
             std.log.err("panel create: {s}", .{@errorName(err)});
             return;
         };
-        self.panels.append(self.allocator, panel) catch @panic("out of memory");
+        self.panels.append(self.allocator, panel) catch |err| oom(err);
         self.revision +%= 1;
     }
 

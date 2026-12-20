@@ -7,6 +7,7 @@
 //! As with libwayland, descriptors passed in events are duplicated, so callers
 //! keep theirs; descriptors received in requests belong to the handler.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const wire = @import("wayland-wire");
@@ -275,7 +276,7 @@ pub const Client = struct {
         };
         if (id >= server_base) {
             self.server_objects.items[id - server_base] = null;
-            self.free_server_ids.append(self.server.allocator, id - server_base) catch {};
+            self.free_server_ids.append(self.server.allocator, id - server_base) catch |err| oom(err);
         } else {
             self.objects.items[id] = null;
             if (notify and id != 1) _ = (Resource{ .client = self, .id = 1 }).send(1, display_interface.events[1], null, .{id});
@@ -395,8 +396,8 @@ pub const Client = struct {
 
     fn consume(self: *Client, count: usize, fd_count: usize) void {
         for (self.out_fds.items[0..fd_count]) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.server.loop.io);
-        self.out_fds.replaceRange(self.server.allocator, 0, fd_count, &.{}) catch {};
-        self.out.replaceRange(self.server.allocator, 0, count, &.{}) catch {};
+        self.out_fds.replaceRange(self.server.allocator, 0, fd_count, &.{}) catch |err| oom(err);
+        self.out.replaceRange(self.server.allocator, 0, count, &.{}) catch |err| oom(err);
     }
 
     fn read(self: *Client) !bool {
@@ -492,7 +493,7 @@ pub const Client = struct {
         var fds: [max_fds]Fd = undefined;
         const fd_take = @min(fd_count, max_fds);
         @memcpy(fds[0..fd_take], self.in_fds.items[0..fd_take]);
-        self.in_fds.replaceRange(self.server.allocator, 0, fd_take, &.{}) catch {};
+        self.in_fds.replaceRange(self.server.allocator, 0, fd_take, &.{}) catch |err| oom(err);
         if (self.debug) trace(self.server.loop.io, "server <- ", interface.name, id, message, body);
         var request: Request = .{ .client = self, .id = id, .opcode = opcode, .body = body, .fds = fds[0..fd_take] };
         const current = self.object(id).?;
@@ -720,7 +721,7 @@ pub const Server = struct {
             1 => {
                 const registry = callback;
                 registry.setHandler(client, mainloop.erase(registryRequest), null);
-                client.registries.append(client.server.allocator, registry) catch return client.fail(error.OutOfMemory);
+                client.registries.append(client.server.allocator, registry) catch |err| oom(err);
                 for (client.server.globals.items) |global| {
                     if (!global.removed) announce(registry, global);
                 }

@@ -4,6 +4,7 @@
 //! in a borderless panel; the others open their tooltip text as a menu.
 //! AppKit is reached through the Objective-C runtime, so this is a binding module.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const Resources = @import("desktop-resources.zig").Resources;
 const Zone = @import("desktop-datetime.zig").Zone;
 const data = @import("desktop-panel-data.zig");
@@ -127,7 +128,7 @@ const Widget = struct {
     fn addLines(self: *Widget, allocator: std.mem.Allocator, value: []const u8) void {
         var parts = std.mem.splitScalar(u8, value, '\n');
         while (parts.next()) |part| {
-            const line = allocator.dupe(u8, part) catch return;
+            const line = allocator.dupe(u8, part) catch |err| oom(err);
             self.lines.append(allocator, line) catch allocator.free(line);
         }
     }
@@ -203,7 +204,7 @@ const App = struct {
     fn buffer(self: *App, width: u32, height: u32) ?raster.Buffer {
         const pixel_width = width * self.scale;
         const pixel_height = height * self.scale;
-        const pixels = self.allocator.alloc(u32, @as(usize, pixel_width) * pixel_height) catch return null;
+        const pixels = self.allocator.alloc(u32, @as(usize, pixel_width) * pixel_height) catch |err| oom(err);
         return .{ .pixels = pixels, .width = pixel_width, .height = pixel_height };
     }
 
@@ -244,12 +245,12 @@ const App = struct {
             .stride = @as(usize, pixels.width) * 4,
         }) catch return;
         defer self.allocator.free(encoded);
-        const path = std.fmt.allocPrint(self.allocator, "{s}/{s}.png", .{ dir, name }) catch return;
+        const path = std.fmt.allocPrint(self.allocator, "{s}/{s}.png", .{ dir, name }) catch |err| oom(err);
         defer self.allocator.free(path);
         std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = encoded }) catch |err| std.log.warn("dump {s}: {s}", .{ path, @errorName(err) });
-        const text = std.mem.join(self.allocator, "\n", lines) catch return;
+        const text = std.mem.join(self.allocator, "\n", lines) catch |err| oom(err);
         defer self.allocator.free(text);
-        const text_path = std.fmt.allocPrint(self.allocator, "{s}/{s}.txt", .{ dir, name }) catch return;
+        const text_path = std.fmt.allocPrint(self.allocator, "{s}/{s}.txt", .{ dir, name }) catch |err| oom(err);
         defer self.allocator.free(text_path);
         std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = text_path, .data = text }) catch {};
     }

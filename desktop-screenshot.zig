@@ -1,6 +1,7 @@
 //! Wayland screenshot selection, capture, and in-process shell service.
 const native = @import("desktop-surface.zig");
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
 pub const wl = @import("wayland-client");
 const mainloop = @import("desktop-loop");
@@ -359,7 +360,7 @@ pub const SelectionOverlay = struct {
             self.finish();
             return;
         };
-        self.layers.append(self.allocator, layer) catch @panic("out of memory");
+        self.layers.append(self.allocator, layer) catch |err| oom(err);
     }
     fn removed(self: *SelectionOverlay, output: *native.Output) void {
         for (self.layers.items, 0..) |layer, i| if (layer.surface.output == output) {

@@ -1,5 +1,6 @@
 //! Session-owned device connections shared by panel indicators and controls.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");
 const audio = @import("desktop-audio.zig");
 const battery = @import("desktop-battery.zig");
@@ -20,9 +21,9 @@ pub const Service = struct {
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Service {
         const self = try allocator.create(Service);
         self.* = .{ .allocator = allocator };
-        self.audio_service = audio.Service.create(allocator, io, environ, loop, self) catch null;
+        self.audio_service = audio.Service.create(allocator, io, environ, loop, self) catch |err| oom(err);
         self.battery_service = battery.Service.create(allocator, io, loop, self) catch null;
-        self.network_service = network.Service.create(allocator, io, environ, loop, self) catch null;
+        self.network_service = network.Service.create(allocator, io, environ, loop, self) catch |err| oom(err);
         return self;
     }
     pub fn destroy(self: *Service) void {
@@ -34,7 +35,7 @@ pub const Service = struct {
         self.allocator.destroy(self);
     }
     pub fn subscribe(self: *Service, subscriber: *Subscriber) void {
-        self.subscribers.append(self.allocator, subscriber) catch @panic("out of memory");
+        self.subscribers.append(self.allocator, subscriber) catch |err| oom(err);
         for (std.enums.values(Event)) |event| subscriber.changed(subscriber.context, self, event);
     }
     pub fn unsubscribe(self: *Service, subscriber: *Subscriber) void {

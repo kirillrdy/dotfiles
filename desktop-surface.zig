@@ -2,6 +2,7 @@
 //! The shell's modules share one connection per MainLoop through `Client.acquire`;
 //! helpers and tests may open private ones. Both use the Zig wire runtime.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
@@ -257,8 +258,8 @@ pub const Client = struct {
             self.cursor_manager = registry.bind(name, wl.wp_cursor_shape_manager_v1, 1);
             for (self.seats.items) |seat| seat.bindCursorShape();
         } else if (self.input_enabled and std.mem.eql(u8, kind, "wl_seat")) {
-            const seat = input.Seat.create(self, registry, name, version) catch @panic("Wayland seat allocation");
-            self.seats.append(self.allocator, seat) catch @panic("out of memory");
+            const seat = input.Seat.create(self, registry, name, version) catch |err| oom(err);
+            self.seats.append(self.allocator, seat) catch |err| oom(err);
             seat.bindCursorShape();
             seat.bindClipboard();
         } else if (std.mem.eql(u8, kind, "ext_output_image_capture_source_manager_v1")) {
@@ -267,9 +268,9 @@ pub const Client = struct {
             self.copy_capture = registry.bind(name, wl.ext_image_copy_capture_manager_v1, 1);
         } else if (std.mem.eql(u8, kind, "wl_output")) {
             if (version < 2) return;
-            const output = self.allocator.create(Output) catch @panic("out of memory");
+            const output = self.allocator.create(Output) catch |err| oom(err);
             output.* = .{ .client = self, .name = name, .proxy = registry.bind(name, wl.wl_output, @min(version, 4)) };
-            self.outputs.append(self.allocator, output) catch @panic("out of memory");
+            self.outputs.append(self.allocator, output) catch |err| oom(err);
             output.proxy.listen(Output, output, Output.outputEvent);
             output.bindLogical();
         }

@@ -237,7 +237,6 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
             if (pass.dx == 1 and h.depth == 8 and (h.color == 6 or (h.color == 2 and key == null))) {
                 const out = output[y * h.width ..][0..pw];
                 if (h.color == 6) {
-                    @setRuntimeSafety(false);
                     for (out, 0..) |*pixel, i| {
                         const p = line[i * 4 ..][0..4];
                         const alpha: u32 = p[3];
@@ -250,7 +249,6 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
                         }
                     }
                 } else {
-                    @setRuntimeSafety(false);
                     for (out, 0..) |*pixel, i| {
                         const p = line[i * 3 ..][0..3];
                         pixel.* = 0xff000000 | (@as(u32, p[0]) << 16) | (@as(u32, p[1]) << 8) | p[2];

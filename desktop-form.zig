@@ -1,5 +1,6 @@
 //! Raster form controls hosted directly in native Wayland windows.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
 const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
@@ -281,7 +282,7 @@ pub const Form = struct {
         switch (field.kind) {
             .button => {
                 if (self.dispatching) {
-                    self.actions.append(self.allocator, id) catch return self.close();
+                    self.actions.append(self.allocator, id) catch |err| oom(err);
                     self.window.loop.later(&self.action_idle, self, deliverAction);
                 } else self.action(self.context, id);
             },

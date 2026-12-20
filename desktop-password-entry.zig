@@ -1,5 +1,6 @@
 //! Locked native entry. Masked responses never enter text layouts; PAM can opt into echo.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
 const linux = std.os.linux;
 const keyboard = @import("desktop-xkb.zig");
@@ -243,7 +244,7 @@ pub const Entry = struct {
     }
     pub fn paste(self: *Entry) void {
         const device = self.clipboard() orelse return;
-        const request = self.allocator.create(Paste) catch return;
+        const request = self.allocator.create(Paste) catch |err| oom(err);
         request.* = .{ .entry = self, .revision = self.revision };
         self.refs += 1;
         device.paste(mainloop.erase(pasted), request);

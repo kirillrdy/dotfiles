@@ -1,6 +1,7 @@
 //! Volume and mute of the default PipeWire sink and source, which WirePlumber
 //! picks; read and written over the native protocol on the main context.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const devices = @import("desktop-devices.zig");
@@ -38,7 +39,7 @@ const pw_registry = struct {
                 if (json != null and kind != null and std.mem.eql(u8, kind.?, "Spa:String:JSON")) {
                     if (decode(allocator, json.?)) |device| {
                         defer device.deinit();
-                        replacement = allocator.dupe(u8, device.value.name) catch return false;
+                        replacement = allocator.dupe(u8, device.value.name) catch |err| oom(err);
                     } else |_| {}
                 }
                 if (target.* != null and replacement != null and std.mem.eql(u8, target.*.?, replacement.?)) {
@@ -313,7 +314,7 @@ const pw_registry = struct {
                 return null;
             };
             self.next_ticket += 1;
-            self.barriers.append(self.allocator, .{ .sequence = sequence, .ticket = self.next_ticket }) catch return null;
+            self.barriers.append(self.allocator, .{ .sequence = sequence, .ticket = self.next_ticket }) catch |err| oom(err);
             return self.next_ticket;
         }
         fn dispatch(self: *Registry, _: i32, condition: u32) bool {
@@ -607,10 +608,10 @@ pub const Service = struct {
         if (!control.write(if (change == .volume or change == .step) expected.percent else null, if (change == .volume) null else expected.muted))
             return callback(data, .{ .failure = error.AudioWriteRejected });
         const ticket = self.registry.?.sync() orelse return callback(data, .{ .failure = error.AudioWriteRejected });
-        const call = self.allocator.create(Call) catch @panic("out of memory");
+        const call = self.allocator.create(Call) catch |err| oom(err);
         call.* = .{ .service = self, .epoch = self.epoch, .id = id, .ticket = ticket, .expected = expected, .callback = callback, .data = data, .deadline = std.Io.Clock.awake.now(self.io).toMicroseconds() + 4_000_000 };
         self.refs += 1;
-        self.calls.append(self.allocator, call) catch @panic("out of memory");
+        self.calls.append(self.allocator, call) catch |err| oom(err);
         call.wake();
     }
 };
@@ -951,7 +952,7 @@ pub const Feedback = struct {
             self.path = null;
             const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.allocator, .limited(4 * 1024 * 1024)) catch return;
             const wave = Wave.parse(bytes) catch return self.allocator.free(bytes);
-            self.path = self.allocator.dupe(u8, path) catch return self.allocator.free(bytes);
+            self.path = self.allocator.dupe(u8, path) catch |err| oom(err);
             self.bytes = bytes;
             self.wave = wave;
         }

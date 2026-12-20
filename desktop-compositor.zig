@@ -6,6 +6,7 @@
 //! Shared-memory buffers are copied on commit and released at once, so clients
 //! may reuse them immediately.
 const std = @import("std");
+const oom = @import("desktop-loop").oom;
 const Image = @import("desktop-raster.zig").Image;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
@@ -33,7 +34,7 @@ const Rect = struct {
 };
 
 fn create(comptime T: type, comp: *Compositor, value: T) ?*T {
-    const ptr = comp.allocator.create(T) catch return null;
+    const ptr = comp.allocator.create(T) catch |err| oom(err);
     ptr.* = value;
     return ptr;
 }
@@ -147,8 +148,8 @@ const Region = struct {
     fn handle(self: *Region, _: ws.wl_region, request: ws.wl_region.Request) void {
         switch (request) {
             .destroy => {},
-            .add => |r| self.ops.append(self.allocator, .{ .rect = .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, .add = true }) catch {},
-            .subtract => |r| self.ops.append(self.allocator, .{ .rect = .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, .add = false }) catch {},
+            .add => |r| self.ops.append(self.allocator, .{ .rect = .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, .add = true }) catch |err| oom(err),
+            .subtract => |r| self.ops.append(self.allocator, .{ .rect = .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, .add = false }) catch |err| oom(err),
         }
     }
 
@@ -386,11 +387,11 @@ const Surface = struct {
             },
             .frame => |args| {
                 args.callback.setHandler(Surface, self, null, null);
-                self.pending_frames.append(self.comp.allocator, args.callback) catch {};
+                self.pending_frames.append(self.comp.allocator, args.callback) catch |err| oom(err);
             },
             .get_release => |args| {
                 args.callback.setHandler(Surface, self, null, null);
-                self.pending_releases.append(self.comp.allocator, args.callback) catch {};
+                self.pending_releases.append(self.comp.allocator, args.callback) catch |err| oom(err);
             },
             .set_input_region => |args| {
                 if (self.pending_input) |ops| self.comp.allocator.free(ops);
@@ -504,7 +505,7 @@ const Surface = struct {
             self.input = self.pending_input;
             self.pending_input = null;
         }
-        self.frames.appendSlice(self.comp.allocator, self.pending_frames.items) catch {};
+        self.frames.appendSlice(self.comp.allocator, self.pending_frames.items) catch |err| oom(err);
         self.pending_frames.clearRetainingCapacity();
         for (self.children.items) |child| {
             child.x = child.pending_x;
@@ -709,7 +710,7 @@ const Subsurface = struct {
         const index: usize = if (sibling == parent) 0 else for (parent.children.items, 0..) |child, i| {
             if (child.surface == sibling) break if (above) i + 1 else i;
         } else parent.children.items.len;
-        parent.children.insert(self.comp.allocator, @min(index, parent.children.items.len), self) catch {};
+        parent.children.insert(self.comp.allocator, @min(index, parent.children.items.len), self) catch |err| oom(err);
     }
 
     fn surfaceGone(self: *Subsurface) void {
@@ -843,7 +844,7 @@ const XdgSurface = struct {
                 surface.role = .popup;
                 self.popup = popup;
                 args.id.setHandler(Popup, popup, Popup.handle, Popup.destroyed);
-                comp.popups.append(comp.allocator, popup) catch {};
+                comp.popups.append(comp.allocator, popup) catch |err| oom(err);
             },
             .set_window_geometry => |args| {
                 if (args.width < 1 or args.height < 1) return resource.postError(ws.xdg_surface.Error.invalid_size, "window geometry must be positive", .{});
@@ -944,11 +945,11 @@ const Toplevel = struct {
         switch (request) {
             .set_title => |args| {
                 allocator.free(self.title);
-                self.title = allocator.dupe(u8, args.title) catch &.{};
+                self.title = allocator.dupe(u8, args.title) catch |err| oom(err);
             },
             .set_app_id => |args| {
                 allocator.free(self.app_id);
-                self.app_id = allocator.dupe(u8, args.app_id) catch &.{};
+                self.app_id = allocator.dupe(u8, args.app_id) catch |err| oom(err);
             },
             .set_parent => |args| self.parent = if (args.parent) |p| p.data(Toplevel) else null,
             .set_min_size => |args| self.min_size = .{ args.width, args.height },
@@ -1056,8 +1057,8 @@ const Toplevel = struct {
             if (self.output == null) self.output = comp.focusedOutput();
             self.reconfigure(false);
             self.place();
-            comp.toplevels.append(comp.allocator, self) catch {};
-            comp.recent.append(comp.allocator, self) catch {};
+            comp.toplevels.append(comp.allocator, self) catch |err| oom(err);
+            comp.recent.append(comp.allocator, self) catch |err| oom(err);
             if (self.serial == 0) {
                 comp.next_window +%= 1;
                 self.serial = comp.next_window;
@@ -1285,7 +1286,7 @@ const Layer = struct {
                 if (slot.serial != self.preview_serial) {
                     self.preview_serial = slot.serial;
                     self.previews.clearRetainingCapacity();
-                    self.previews.appendSlice(self.comp.allocator, slot.previews.items) catch {};
+                    self.previews.appendSlice(self.comp.allocator, slot.previews.items) catch |err| oom(err);
                     latched = true;
                 }
             }
@@ -1572,7 +1573,7 @@ pub const Output = struct {
     fn bind(self: *Output, resource: wire.Resource) void {
         const output: ws.wl_output = .{ .resource = resource };
         output.setHandler(Output, self, handle, destroyed);
-        self.resources.append(self.comp.allocator, output) catch {};
+        self.resources.append(self.comp.allocator, output) catch |err| oom(err);
         self.describe(output);
         for (self.comp.surfaces.items) |surface| if (surface.entered == self and surface.resource.client() == output.client()) surface.resource.sendEnter(output);
     }
@@ -1626,7 +1627,7 @@ pub const Output = struct {
             changed = true;
         }
         if (size) |dimensions| if (dimensions[0] != self.width or dimensions[1] != self.height) {
-            const pixels = self.comp.allocator.alloc(u32, @as(usize, dimensions[0]) * dimensions[1]) catch return;
+            const pixels = self.comp.allocator.alloc(u32, @as(usize, dimensions[0]) * dimensions[1]) catch |err| oom(err);
             self.comp.allocator.free(self.pixels);
             self.pixels = pixels;
             self.pixels_valid = false;
@@ -2081,7 +2082,7 @@ const Seat = struct {
     fn bind(self: *Seat, resource: wire.Resource) void {
         const seat: ws.wl_seat = .{ .resource = resource };
         seat.setHandler(Seat, self, handle, destroyed);
-        self.seats.append(self.comp.allocator, seat) catch {};
+        self.seats.append(self.comp.allocator, seat) catch |err| oom(err);
         seat.sendCapabilities(ws.wl_seat.Capability.pointer | ws.wl_seat.Capability.keyboard);
         if (seat.version() >= 2) seat.sendName("seat0");
     }
@@ -2091,7 +2092,7 @@ const Seat = struct {
             .get_keyboard => |args| {
                 const keyboard = args.id;
                 keyboard.setHandler(Seat, self, keyboardRequest, keyboardGone);
-                self.keyboards.append(self.comp.allocator, keyboard) catch {};
+                self.keyboards.append(self.comp.allocator, keyboard) catch |err| oom(err);
                 keyboard.sendKeymap(ws.wl_keyboard.KeymapFormat.xkb_v1, self.active_keymap.fd, self.active_keymap.size);
                 if (keyboard.version() >= 4) keyboard.sendRepeatInfo(25, 600);
                 if (self.keyboard_focus) |surface| if (surface.resource.client() == keyboard.client()) {
@@ -2101,7 +2102,7 @@ const Seat = struct {
             },
             .get_pointer => |args| {
                 args.id.setHandler(Seat, self, pointerRequest, pointerGone);
-                self.pointers.append(self.comp.allocator, args.id) catch {};
+                self.pointers.append(self.comp.allocator, args.id) catch |err| oom(err);
                 if (self.pointer_focus) |surface| if (surface.resource.client() == args.id.client()) {
                     args.id.sendEnter(self.comp.server.nextSerial(), surface.resource, self.pointer_x - self.focus_origin[0], self.pointer_y - self.focus_origin[1]);
                     if (args.id.version() >= 5) args.id.sendFrame();
@@ -2601,10 +2602,10 @@ const HeadManager = struct {
     fn announce(self: *HeadManager, output: *Output) void {
         const resource = self.manager.sendHead();
         if (!resource.alive()) return;
-        const head = self.comp.allocator.create(Head) catch return resource.destroyResource();
+        const head = self.comp.allocator.create(Head) catch |err| oom(err);
         head.* = .{ .allocator = self.comp.allocator, .owner = self, .output = output, .head = resource };
         resource.setHandler(Head, head, Head.request, Head.gone);
-        self.heads.append(self.comp.allocator, head) catch {};
+        self.heads.append(self.comp.allocator, head) catch |err| oom(err);
         resource.sendName(output.name());
         resource.sendDescription(output.model);
         resource.sendPhysicalSize(0, 0);
@@ -2655,15 +2656,15 @@ const OutputConfig = struct {
                 if (self.used) return resource.postError(ws.zwlr_output_configuration_v1.Error.already_used, "configuration already used", .{});
                 const head = args.head.data(HeadManager.Head) orelse return args.id.setHandler(OutputConfig, self, null, null);
                 if (self.configures(head.output)) return resource.postError(ws.zwlr_output_configuration_v1.Error.already_configured_head, "head already configured", .{});
-                const config_head = allocator.create(ConfigHead) catch return;
+                const config_head = allocator.create(ConfigHead) catch |err| oom(err);
                 config_head.* = .{ .comp = self.comp, .config = self, .output = head.output };
-                self.heads.append(allocator, config_head) catch {};
+                self.heads.append(allocator, config_head) catch |err| oom(err);
                 args.id.setHandler(ConfigHead, config_head, ConfigHead.handle, ConfigHead.destroyed);
             },
             .disable_head => |args| {
                 const head = args.head.data(HeadManager.Head) orelse return;
                 if (self.configures(head.output)) return resource.postError(ws.zwlr_output_configuration_v1.Error.already_configured_head, "head already configured", .{});
-                self.disabled.append(allocator, head.output) catch {};
+                self.disabled.append(allocator, head.output) catch |err| oom(err);
             },
             .apply => self.finish(resource, true),
             .@"test" => self.finish(resource, false),
@@ -2806,7 +2807,7 @@ const CaptureSession = struct {
         switch (request) {
             .create_frame => |args| {
                 const frame = create(CopyFrame, self.comp, .{ .comp = self.comp, .session = self }) orelse return;
-                self.comp.copy_frames.append(self.comp.allocator, frame) catch return self.comp.allocator.destroy(frame);
+                self.comp.copy_frames.append(self.comp.allocator, frame) catch |err| oom(err);
                 args.frame.setHandler(CopyFrame, frame, CopyFrame.handle, CopyFrame.destroyed);
             },
             .destroy => {},
@@ -3009,7 +3010,7 @@ pub const Desk = struct {
                         window.setText(.id, toplevel.identifier());
                         window.setText(.title, toplevel.title);
                         window.setText(.app_id, toplevel.app_id);
-                        args.out.windows.append(args.allocator, window) catch return false;
+                        args.out.windows.append(args.allocator, window) catch |err| oom(err);
                     }
                 },
                 .activate => |id| if (comp.findWindow(id)) |toplevel| {
@@ -3073,7 +3074,7 @@ pub const Desk = struct {
             defer self.mutex.unlock(self.io);
             const comp = self.comp orelse return false;
             if (self.closed) return false;
-            self.calls.append(self.allocator, &pending) catch return false;
+            self.calls.append(self.allocator, &pending) catch |err| oom(err);
             pending.idle = comp.server.loop.idle(&pending, Call.run);
         }
         pending.done.waitUncancelable(self.io);
@@ -3085,7 +3086,7 @@ pub const Desk = struct {
         defer self.mutex.unlock(self.io);
         const slot = &self.slots[@backingInt(target)];
         slot.previews.clearRetainingCapacity();
-        slot.previews.appendSlice(self.allocator, previews[0..@min(previews.len, 512)]) catch {};
+        slot.previews.appendSlice(self.allocator, previews[0..@min(previews.len, 512)]) catch |err| oom(err);
         slot.serial +%= 1;
     }
 
@@ -3151,7 +3152,7 @@ const DataSource = struct {
 
     fn addMime(self: *DataSource, mime_type: []const u8) void {
         for (self.mimes.items) |mime| if (std.mem.eql(u8, mime, mime_type)) return;
-        const copy = self.comp.allocator.dupe(u8, mime_type) catch return;
+        const copy = self.comp.allocator.dupe(u8, mime_type) catch |err| oom(err);
         self.mimes.append(self.comp.allocator, copy) catch self.comp.allocator.free(copy);
     }
 
@@ -3632,11 +3633,11 @@ const Compositor = struct {
             new.activated = true;
             if (!self.cycling) {
                 removeItem(*Toplevel, &self.recent, new);
-                self.recent.insert(self.allocator, 0, new) catch {};
+                self.recent.insert(self.allocator, 0, new) catch |err| oom(err);
             }
             new.configure();
             removeItem(*Toplevel, &self.toplevels, new);
-            self.toplevels.append(self.allocator, new) catch {};
+            self.toplevels.append(self.allocator, new) catch |err| oom(err);
         }
         self.updateKeyboardFocus();
     }
@@ -4102,11 +4103,11 @@ const Compositor = struct {
         switch (request) {
             .create_surface => |args| {
                 const surface = create(Surface, self, .{ .comp = self, .resource = args.id }) orelse return args.id.postError(wire.DisplayError.no_memory, "out of memory", .{});
-                self.surfaces.append(self.allocator, surface) catch {};
+                self.surfaces.append(self.allocator, surface) catch |err| oom(err);
                 args.id.setHandler(Surface, surface, Surface.handle, Surface.destroyed);
             },
             .create_region => |args| {
-                const region = self.allocator.create(Region) catch return;
+                const region = self.allocator.create(Region) catch |err| oom(err);
                 region.* = .{ .allocator = self.allocator };
                 args.id.setHandler(Region, region, Region.handle, Region.destroyed);
             },
@@ -4130,7 +4131,7 @@ const Compositor = struct {
                 const sub = create(Subsurface, self, .{ .comp = self, .resource = args.id, .surface = surface, .parent = parent }) orelse return;
                 surface.role = .subsurface;
                 surface.subsurface = sub;
-                parent.children.append(self.allocator, sub) catch {};
+                parent.children.append(self.allocator, sub) catch |err| oom(err);
                 args.id.setHandler(Subsurface, sub, Subsurface.handle, Subsurface.destroyed);
             },
         }
@@ -4204,7 +4205,7 @@ const Compositor = struct {
         switch (request) {
             .destroy, .pong => {},
             .create_positioner => |args| {
-                const positioner = self.allocator.create(Positioner) catch return;
+                const positioner = self.allocator.create(Positioner) catch |err| oom(err);
                 positioner.* = .{ .allocator = self.allocator };
                 args.id.setHandler(Positioner, positioner, Positioner.handle, Positioner.destroyed);
             },
@@ -4226,7 +4227,7 @@ const Compositor = struct {
                 const xdg_output = args.id;
                 const output = self.findOutput(args.output) orelse return xdg_output.setHandler(Compositor, self, null, null);
                 xdg_output.setHandler(Output, output, null, Output.xdgOutputGone);
-                output.xdg_outputs.append(self.allocator, xdg_output) catch {};
+                output.xdg_outputs.append(self.allocator, xdg_output) catch |err| oom(err);
                 xdg_output.sendLogicalPosition(output.x, output.y);
                 xdg_output.sendLogicalSize(output.logicalWidth(), output.logicalHeight());
                 if (xdg_output.version() >= 2) {
@@ -4247,7 +4248,7 @@ const Compositor = struct {
                 if (surface.role != .none) return resource.postError(ws.zwlr_layer_shell_v1.Error.role, "surface already has a role", .{});
                 if (args.layer > 3) return resource.postError(ws.zwlr_layer_shell_v1.Error.invalid_layer, "invalid layer", .{});
                 if (surface.mapped()) return resource.postError(ws.zwlr_layer_shell_v1.Error.already_constructed, "surface already has a buffer", .{});
-                const namespace = self.allocator.dupe(u8, args.namespace) catch return;
+                const namespace = self.allocator.dupe(u8, args.namespace) catch |err| oom(err);
                 const config: Layer.Config = .{ .layer = args.layer };
                 const output = self.findOutput(args.output) orelse self.focusedOutput() orelse {
                     self.allocator.free(namespace);
@@ -4258,7 +4259,7 @@ const Compositor = struct {
                 if (resource.client().pid == linux.getpid()) layer.preview_target = Desk.Target.of(namespace);
                 surface.role = .layer;
                 surface.layer = layer;
-                self.layers.append(self.allocator, layer) catch {};
+                self.layers.append(self.allocator, layer) catch |err| oom(err);
                 args.id.setHandler(Layer, layer, Layer.handle, Layer.destroyed);
             },
         }
@@ -4392,7 +4393,7 @@ const Compositor = struct {
             .create_inhibitor => |args| {
                 const inhibitor = create(IdleInhibitor, self, .{ .comp = self, .surface = args.surface.data(Surface) }) orelse return;
                 args.id.setHandler(IdleInhibitor, inhibitor, null, IdleInhibitor.destroyed);
-                self.idle_inhibitors.append(self.allocator, inhibitor) catch {};
+                self.idle_inhibitors.append(self.allocator, inhibitor) catch |err| oom(err);
                 self.updateInhibition();
             },
         }
@@ -4637,7 +4638,7 @@ const Compositor = struct {
         feedback.sendFormatTable(self.dmabuf_table, @intCast(self.dmabuf_formats.len * @sizeOf(Gpu.FormatModifier)));
         feedback.sendMainDevice(&self.dmabuf_device);
         feedback.sendTrancheTargetDevice(&self.dmabuf_device);
-        const indices = self.allocator.alloc(u16, self.dmabuf_formats.len) catch return;
+        const indices = self.allocator.alloc(u16, self.dmabuf_formats.len) catch |err| oom(err);
         defer self.allocator.free(indices);
         for (indices, 0..) |*index, position| index.* = @intCast(position);
         feedback.sendTrancheFormats(std.mem.sliceAsBytes(indices));
@@ -4705,7 +4706,7 @@ const Compositor = struct {
                 var token: [24]u8 = @splat(0);
                 _ = std.fmt.bufPrint(token[0..23], "native-{x}", .{self.next_token}) catch {};
                 if (self.activation_tokens.items.len >= 64) _ = self.activation_tokens.orderedRemove(0);
-                self.activation_tokens.append(self.allocator, token) catch {};
+                self.activation_tokens.append(self.allocator, token) catch |err| oom(err);
                 resource.sendDone(std.mem.sliceTo(&token, 0));
             },
             .set_serial, .set_app_id, .set_surface, .destroy => {},
@@ -4783,7 +4784,7 @@ const Compositor = struct {
                 args.session.setHandler(CaptureSession, session, CaptureSession.handle, CaptureSession.destroyed);
                 const o = output orelse return args.session.sendStopped();
                 if (!o.enabled) return session.stop();
-                self.output_sessions.append(self.allocator, session) catch return session.stop();
+                self.output_sessions.append(self.allocator, session) catch |err| oom(err);
                 session.width = o.width;
                 session.height = o.height;
                 session.resource.sendBufferSize(session.width, session.height);
@@ -4822,7 +4823,7 @@ const Compositor = struct {
     fn bindOutputManagement(self: *Compositor, resource: wire.Resource) void {
         const manager = create(HeadManager, self, .{ .comp = self, .manager = .{ .resource = resource } }) orelse return;
         manager.manager.setHandler(HeadManager, manager, HeadManager.request, HeadManager.destroyed);
-        self.head_managers.append(self.allocator, manager) catch {};
+        self.head_managers.append(self.allocator, manager) catch |err| oom(err);
         for (self.outputs.items) |output| manager.announce(output);
         manager.manager.sendDone(self.output_serial);
     }
@@ -4876,7 +4877,7 @@ const Compositor = struct {
 
     fn bindDataDevice(self: *Compositor, resource: anytype, kind: Clip, comptime handler: anytype) void {
         const device = create(DataDevice, self, .{ .comp = self, .resource = resource.resource, .kind = kind }) orelse return;
-        self.data_devices.append(self.allocator, device) catch return self.allocator.destroy(device);
+        self.data_devices.append(self.allocator, device) catch |err| oom(err);
         resource.setHandler(DataDevice, device, handler, goneAs(DataDevice, @TypeOf(resource)));
         const focused = if (self.seat.keyboard_focus) |surface| surface.resource.client() == device.resource.client else false;
         if (kind != .control and !focused) return;
@@ -5409,7 +5410,7 @@ pub const Drm = struct {
         const memory = cursor.memory orelse return;
         const width = self.card.cursor_size[0];
         const height = self.card.cursor_size[1];
-        self.software_cursor = allocator.alloc(u32, @as(usize, width) * height) catch return;
+        self.software_cursor = allocator.alloc(u32, @as(usize, width) * height) catch |err| oom(err);
         for (0..height) |row| {
             const line: [*]const u32 = @ptrCast(@alignCast(memory + row * cursor.pitch));
             @memcpy(self.software_cursor[row * width ..][0..width], line[0..width]);
@@ -5498,7 +5499,7 @@ pub const Drm = struct {
         const device = self.session.takeDevice(path) catch return null;
         const flags = linux.fcntl(device.fd, linux.F.GETFL, 0);
         if (linux.errno(flags) == .SUCCESS) _ = linux.fcntl(device.fd, linux.F.SETFL, flags | @as(u32, @bitCast(linux.O{ .NONBLOCK = true })));
-        self.devices.append(self.comp.allocator, device) catch {};
+        self.devices.append(self.comp.allocator, device) catch |err| oom(err);
         return device.fd;
     }
 
@@ -5753,7 +5754,7 @@ pub const Handle = struct {
         defer self.snapshot_lock.unlock(self.io);
         if (self.snapshot.len != output.pixels.len) {
             self.allocator.free(self.snapshot);
-            self.snapshot = self.allocator.alloc(u32, output.pixels.len) catch &.{};
+            self.snapshot = self.allocator.alloc(u32, output.pixels.len) catch |err| oom(err);
         }
         if (self.snapshot.len == output.pixels.len) @memcpy(self.snapshot, output.pixels);
     }
@@ -6564,7 +6565,7 @@ const HotCornerPressure = struct {
         std.mem.copyForwards(Event, self.events.items[0..remaining], self.events.items[expired..]);
         self.events.shrinkRetainingCapacity(remaining);
         const contribution = @min(15, distance);
-        self.events.append(allocator, .{ .time = time, .distance = contribution }) catch @panic("hot corner pressure");
+        self.events.append(allocator, .{ .time = time, .distance = contribution }) catch |err| oom(err);
         self.total += contribution;
         return if (self.total >= 100) self.trigger() else false;
     }

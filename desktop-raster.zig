@@ -568,7 +568,6 @@ pub fn blitWithOptions(target: Buffer, image: Image, destination: Rect, options:
     const step_y = @as(f64, @floatFromInt(image.height)) / destination.height;
     if (image.format == .argb and image.stride % 4 == 0 and @intFromPtr(image.pixels.ptr) % 4 == 0) {
         if (step_x == 1 and step_y == 1 and destination.x == @floor(destination.x) and destination.y == @floor(destination.y)) {
-            @setRuntimeSafety(false);
             const opacity_255: u32 = @intFromFloat(@round(options.opacity * 255));
             if (opacity_255 == 0) return;
             const src_pixels: [*]const u32 = @ptrCast(@alignCast(image.pixels.ptr));
@@ -635,7 +634,6 @@ inline fn mixPair(a: u32, b: u32, wa: u32, wb: u32) u32 {
 }
 
 fn blendRows(out: []u32, top: []const u32, bottom: []const u32, w0: u32, w1: u32) void {
-    @setRuntimeSafety(false);
     if (w1 == 0 and w0 == 256) return @memcpy(out, top);
     const Lanes = @Vector(16, u16);
     const Bytes = @Vector(16, u8);
@@ -653,7 +651,6 @@ fn blendRows(out: []u32, top: []const u32, bottom: []const u32, w0: u32, w1: u32
 }
 
 fn blendRowsMulti(out: []u32, src_pixels: [*]const u32, src_stride: usize, first_y: usize, row_count: usize, weights: []const u16, src_x0: usize) void {
-    @setRuntimeSafety(false);
     if (row_count == 1 and weights[0] == 256) {
         @memcpy(out, src_pixels[first_y * src_stride + src_x0 ..][0..out.len]);
         return;
@@ -712,7 +709,6 @@ fn fadeOver(dest: *u32, source: u32, coverage: f64) void {
 }
 
 fn blitArgbBilinear(target: Buffer, image: Image, destination: Rect, x0: usize, y0: usize, x1: usize, y1: usize, step_x: f64, step_y: f64, options: BlitOptions) void {
-    @setRuntimeSafety(false);
     const src_pixels: [*]const u32 = @ptrCast(@alignCast(image.pixels.ptr));
     const src_stride = image.stride / 4;
     const opacity_255: u32 = @intFromFloat(@round(options.opacity * 255));
@@ -858,7 +854,6 @@ const AreaTap = struct {
 };
 
 fn blitArgbArea(target: Buffer, image: Image, destination: Rect, x0: usize, y0: usize, x1: usize, y1: usize, step_x: f64, step_y: f64, options: BlitOptions) void {
-    @setRuntimeSafety(false);
     const src_pixels: [*]const u32 = @ptrCast(@alignCast(image.pixels.ptr));
     const src_stride = image.stride / 4;
     const opacity_255: u32 = @intFromFloat(@round(options.opacity * 255));
