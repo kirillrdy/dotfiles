@@ -36,7 +36,6 @@ pub const Session = struct {
     activities: overview.State = .{ .wallpaper = "" },
     screenshots: screenshot.Service,
     dialogs: settings.Service,
-    emoji_picker: ?*emoji.Picker = null,
     data: collectors.Service = undefined,
     data_started: bool = false,
     image: ?[]u8 = null,
@@ -107,10 +106,6 @@ pub const Session = struct {
     pub fn startScreenshot(self: *Session) void {
         self.screenshots.start();
     }
-    pub fn toggleEmoji(self: *Session) !void {
-        if (self.emoji_picker == null) self.emoji_picker = try emoji.Picker.create(self.allocator, self.io, self.environ, self.loop, self.resources);
-        try self.emoji_picker.?.toggle();
-    }
     pub fn showSettings(self: *Session, page: settings.Mode) !void {
         try self.dialogs.show(page);
     }
@@ -161,7 +156,6 @@ pub const Session = struct {
         if (self.data_started) self.data.deinit();
         self.dialogs.deinit();
         self.screenshots.deinit();
-        if (self.emoji_picker) |picker| picker.destroy();
         overview.deinit(&self.activities);
         self.media.deinit();
         if (self.panels) |panels| panels.destroy();
@@ -367,7 +361,6 @@ const portal = @import("desktop-portal.zig");
 const battery = @import("desktop-battery.zig");
 const askpass_view = @import("desktop-askpass-view.zig");
 const screenshot = @import("desktop-screenshot.zig");
-const emoji = @import("desktop-emoji.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const auth_dialog = @import("desktop-auth-dialog.zig");
 

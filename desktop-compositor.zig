@@ -3727,7 +3727,6 @@ const Compositor = struct {
                 },
                 keysyms.d, keysyms.a => Session.post(self.loop, .openOverview, .{}),
                 keysyms.l => Session.post(self.loop, .lockScreen, .{}),
-                keysyms.period => Session.post(self.loop, .toggleEmoji, .{}),
                 keysyms.e, keysyms.E => {
                     if (!mods.shift) return false;
                     if (self.show_ui) _ = linux.kill(linux.getpid(), .TERM) else self.server.quit = true;
