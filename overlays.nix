@@ -23,19 +23,19 @@ final: prev:
   # Pin claude-code to the latest upstream release until nixpkgs catches up.
   claude-code = prev.claude-code.override {
     manifest = {
-      version = "2.1.352";
+      version = "2.1.354";
       platforms = {
         linux-x64 = {
           binary = "claude.zst";
-          checksum = "300b913d935ff95808859086b1e9c5649cc1218ff62ec6922085f005719eb5db";
+          checksum = "0c55b4b22dc71e21a9083c3850a413c9659d820ef7fd56dd3faaacd463317b3b";
         };
         linux-arm64 = {
           binary = "claude.zst";
-          checksum = "1f3b1201fc96e87f68cb2653db49673242c8b1035b24847db9e0db0354316a2b";
+          checksum = "c7b5fbd26effa3ae3de5dfd302e590cba4e4fc334869b5010550899d2440512c";
         };
         darwin-arm64 = {
           binary = "claude.zst";
-          checksum = "04078d14d71f7b91cac2d3b219c3b0cb2cb0e43e28e720d0655a689bd1b31a70";
+          checksum = "a1b0784bb7e33f44664f9d5017838ccd266b2d63264b9087eb4b24e790a58ec0";
         };
       };
     };
