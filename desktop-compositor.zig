@@ -1923,26 +1923,6 @@ fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keyma
 
 /// The letter keys: clients that also look at key codes see ordinary typing,
 /// not Escape or a function key.
-const text_keys = [_]u32{ 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45, 46, 47, 48, 49, 50 };
-
-/// A keymap whose `text_keys` type the characters of `text` in order.
-fn textKeymap(allocator: std.mem.Allocator, io: std.Io, text: []const u8) !Keymap {
-    const count = try std.unicode.utf8CountCodepoints(text);
-    if (count > text_keys.len) return error.TextTooLong;
-    var source: std.ArrayList(u8) = .empty;
-    defer source.deinit(allocator);
-    try source.appendSlice(allocator, "xkb_keymap {\nxkb_keycodes \"text\" {\nminimum = 8;\nmaximum = 255;\n");
-    for (text_keys[0..count], 0..) |code, index| try source.print(allocator, "<T{d}> = {d};\n", .{ index, code + 8 });
-    try source.appendSlice(allocator, "};\nxkb_types \"text\" { include \"complete\" };\nxkb_compatibility \"text\" { include \"complete\" };\nxkb_symbols \"text\" {\n");
-    var characters = (try std.unicode.Utf8View.init(text)).iterator();
-    var index: usize = 0;
-    while (characters.nextCodepoint()) |character| : (index += 1) try source.print(allocator, "key <T{d}> {{[U{X:0>4}]}};\n", .{ index, character });
-    try source.appendSlice(allocator, "};\n};\n");
-    const completed = try completeKeymap(allocator, source.items) orelse return error.Keymap;
-    defer allocator.free(completed);
-    return keymapFile(allocator, io, completed) orelse error.Keymap;
-}
-
 fn clientKeymap(allocator: std.mem.Allocator, io: std.Io, fd: wire.Fd, size: u32) Keymap {
     var original: Keymap = .{ .fd = fd, .size = size };
     if (size == 0 or size > 1 << 20) return original;
@@ -2216,24 +2196,6 @@ const Seat = struct {
 
     /// Types `text` into the focused window with a keymap made for it, as a
     /// virtual keyboard would, whatever the layout and modifiers in use.
-    fn typeText(self: *Seat, text: []const u8) !void {
-        const surface = self.keyboard_focus orelse return error.NoFocus;
-        const keymap = try textKeymap(self.comp.allocator, self.comp.io, text);
-        defer keymap.deinit(self.comp.io);
-        const previous = self.active_keymap;
-        const modifiers = self.modifiers;
-        self.modifiers = @splat(0);
-        self.useKeymap(keymap);
-        const time: u32 = @truncate(@as(u64, @intCast(std.Io.Clock.awake.now(self.comp.io).toMilliseconds())));
-        for (0..try std.unicode.utf8CountCodepoints(text)) |index| for ([_]u32{ ws.wl_keyboard.KeyState.pressed, ws.wl_keyboard.KeyState.released }) |state| {
-            for (self.keyboards.items) |keyboard| {
-                if (keyboard.client() == surface.resource.client()) keyboard.sendKey(self.comp.server.nextSerial(), time, text_keys[index], state);
-            }
-        };
-        self.modifiers = modifiers;
-        self.useKeymap(previous);
-    }
-
     fn trackModifiers(self: *Seat, keymap: Keymap, map: *const xkb.Keymap, code: u32, pressed: bool) void {
         if (pressed) {
             const state = keyState(map, self.modifiers);
@@ -2973,9 +2935,6 @@ pub const Desk = struct {
         idle_timeout: ?u32,
         set_locked: bool,
         set_wallpaper: []const u8,
-        /// The middle of the output with the pointer.
-        focused_center: *[2]i32,
-        type_text: []const u8,
     };
     const Call = struct {
         desk: *Desk,
@@ -3028,14 +2987,6 @@ pub const Desk = struct {
                 .idle_timeout => |timeout| comp.setIdleTimeout(timeout),
                 .set_locked => |locked| return comp.setLocked(locked),
                 .set_wallpaper => |path| return comp.setWallpaper(path),
-                .focused_center => |out| {
-                    const box = (comp.focusedOutput() orelse return false).box();
-                    out.* = .{ box.x + @divTrunc(box.width, 2), box.y + @divTrunc(box.height, 2) };
-                },
-                .type_text => |text| {
-                    if (comp.locked) return false;
-                    comp.seat.typeText(text) catch return false;
-                },
             }
             return true;
         }
