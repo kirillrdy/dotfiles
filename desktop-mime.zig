@@ -1,7 +1,3 @@
-//! Content types from the shared-mime-info database, in Zig, with the
-//! semantics GIO's xdgmime gives g_content_type_guess, g_content_type_is_a and
-//! g_content_type_from_mime_type: weighted file name globs, magic sniffing,
-//! aliases and the subclass hierarchy.
 const std = @import("std");
 const paths = @import("desktop-paths.zig");
 
@@ -9,7 +5,6 @@ pub const unknown = "application/octet-stream";
 pub const empty = "application/x-zerosize";
 
 pub const Database = struct {
-    /// File contents the globs, aliases, subclasses and magic rules point into.
     files: std.ArrayList([]u8) = .empty,
     literals: std.ArrayList(Glob) = .empty,
     suffixes: std.ArrayList(Glob) = .empty,
@@ -70,7 +65,6 @@ pub const Database = struct {
         self.files.deinit(gpa);
     }
 
-    /// Reads a database file and keeps it for the lifetime of the database.
     fn read(self: *Database, gpa: std.mem.Allocator, io: std.Io, directory: []const u8, name: []const u8) !?[]u8 {
         var buffer: [std.fs.max_path_bytes]u8 = undefined;
         const path = std.fmt.bufPrint(&buffer, "{s}/{s}", .{ directory, name }) catch return null;
@@ -385,8 +379,6 @@ pub const Database = struct {
             sniffed = result.mime;
             priority = result.priority;
             if (std.mem.eql(u8, sniffed, unknown)) {
-                // Text is valid UTF-8, allowing a sequence cut off by the sniff
-                // limit, without control bytes other than whitespace and backspace.
                 const valid_utf8 = std.unicode.utf8ValidateSlice(bytes);
                 var valid_end = bytes.len;
                 if (!valid_utf8) {

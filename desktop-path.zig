@@ -1,5 +1,3 @@
-//! Anti-aliased vector paths: curves, arcs, strokes and nonzero or even-odd
-//! fills into premultiplied native-endian ARGB, independent of Cairo.
 const std = @import("std");
 
 pub const Point = struct { x: f64, y: f64 };

@@ -1,8 +1,3 @@
-//! Generate typed Zig Wayland client bindings for desktop-wire.zig from protocol XML.
-//!
-//! Each interface becomes a struct holding a `wire.Proxy` with one method per
-//! request, an `Event` union in opcode order and `listen` for typed handlers.
-//! With `--server`, emit typed bindings for the native server runtime, desktop-wire-server.zig.
 const std = @import("std");
 const xml_scan = @import("xml");
 
@@ -49,7 +44,6 @@ const keywords = [_][]const u8{
     "errdefer", "unreachable", "nosuspend",
 };
 
-/// Formats `name` followed by `suffix` as a Zig identifier, quoting it when needed.
 const Ident = struct {
     name: []const u8,
     suffix: []const u8 = "",
@@ -73,7 +67,6 @@ fn ident(name: []const u8) Ident {
     return .{ .name = name };
 }
 
-/// Formats a snake_case name as CamelCase.
 const Camel = struct {
     name: []const u8,
 
@@ -102,7 +95,6 @@ fn camel(name: []const u8) Camel {
     return .{ .name = name };
 }
 
-/// A Zig type name, optionally wrapped in `?`.
 const TypeName = struct {
     name: []const u8,
     optional: bool = false,
@@ -113,7 +105,6 @@ const TypeName = struct {
     }
 };
 
-/// `&Target.interface` for a generated interface, `null` otherwise.
 const NewInterface = struct {
     target: ?[]const u8,
 
@@ -146,7 +137,6 @@ fn emitSignature(gpa: std.mem.Allocator, out: *std.ArrayList(u8), message: Messa
     }
 }
 
-/// `untyped` names the object type for interfaces outside the generated set.
 fn argType(arg: Arg, known: *const std.StringHashMapUnmanaged(void), untyped: []const u8) !TypeName {
     if (std.mem.eql(u8, arg.kind, "int")) return .{ .name = "i32" };
     if (std.mem.eql(u8, arg.kind, "uint")) return .{ .name = "u32" };
@@ -205,7 +195,6 @@ fn freeInterface(gpa: std.mem.Allocator, iface: Interface) void {
     freeEnums(gpa, iface.enums);
 }
 
-/// Appends the interfaces in `xml`; their names and values borrow from `xml`.
 fn parseXml(gpa: std.mem.Allocator, xml: []const u8, interfaces: *std.ArrayList(Interface)) !void {
     var current_iface: ?Interface = null;
     var requests: std.ArrayList(Message) = .empty;
@@ -306,7 +295,6 @@ fn emitEnums(gpa: std.mem.Allocator, out: *std.ArrayList(u8), iface: Interface) 
     }
 }
 
-/// Whether a client request argument named `name` would shadow a member of the generated struct.
 fn clientTaken(iface: Interface, name: []const u8) bool {
     for ([_][]const u8{ "Self", "Event", "interface", "listen", "version", "destroy", "proxy", "wire" }) |reserved| {
         if (std.mem.eql(u8, name, reserved)) return true;
@@ -412,7 +400,6 @@ pub fn main(init: std.process.Init) !void {
     if (server_mode) args = args[1..];
     if (args.len < 3) return error.Usage;
     const cwd = std.Io.Dir.cwd();
-    // Parsed interfaces borrow their strings from these buffers.
     var sources: std.ArrayList([]u8) = .empty;
     defer {
         for (sources.items) |source| gpa.free(source);

@@ -1,15 +1,3 @@
-//! A PipeWire node exported over the native protocol, without libpipewire.
-//!
-//! The node is a "client-node": the server owns its graph object, allocates
-//! buffers in shared memory, and wakes it through an eventfd each cycle. The
-//! client maps that memory, answers format negotiation, fills output buffers
-//! or reads input buffers, and then signals the nodes that depend on it
-//! through their activation records (shared counters and eventfds), as
-//! libpipewire's remote-node does. A node may also drive the graph, starting
-//! each cycle itself.
-//!
-//! All protocol and processing work runs on one thread per node; other
-//! threads only read its published state and ask it to start a cycle.
 const std = @import("std");
 const linux = std.os.linux;
 const spa = @import("desktop-spa.zig");

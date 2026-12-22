@@ -1,4 +1,3 @@
-//! Environment, loop and resources for unit tests, initialized in place.
 const std = @import("std");
 const MainLoop = @import("desktop-loop").MainLoop;
 const Resources = @import("desktop-resources.zig").Resources;

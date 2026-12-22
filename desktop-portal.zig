@@ -1,4 +1,3 @@
-//! Native portal broker, dialogs and capture for host desktop applications.
 const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");

@@ -1,27 +1,10 @@
-//! The desktop's event loop, built on Zig's `std.Io` interface: timeouts and
-//! timers, idle callbacks, socket watches, descriptor readers, listening
-//! sockets, Unix signals, cancellation, and background tasks, dispatched
-//! serially on the thread/fiber that calls `iteration`.
-//!
-//! `main` creates one `MainLoop` with its allocator and `std.Io` and passes it
-//! to every component that adds sources or iterates; the compositor thread
-//! runs its own.
-//!
-//! All blocking waits, sleeps, concurrency, and synchronization go through
-//! `std.Io` (`Condition`, `Mutex`, `Event`, `Clock`, `Future`, `File`, and
-//! `Operation.NetReceive`) so any `std.Io` backend (`Threaded`, `Evented`/
-//! `Uring`, or a custom event loop) can be plugged in.
 const std = @import("std");
 const linux = std.os.linux;
 
-/// The desktop crashes on allocation failure: callers whose only error is
-/// OutOfMemory write `catch |err| oom(err)`, which fails to compile if the
-/// call can fail any other way.
 pub fn oom(_: error{OutOfMemory}) noreturn {
     @panic("out of memory");
 }
 
-/// A string stored inline; values longer than `capacity` bytes are cut at a character.
 pub fn Text(comptime capacity: usize) type {
     return struct {
         buffer: [capacity]u8 = undefined,
@@ -116,7 +99,6 @@ const Source = struct {
     },
     callback: Thunk,
     data: ?*anyopaque,
-    /// Where the owner of a one-shot source keeps its id; zeroed as it fires.
     slot: ?*u32 = null,
     removed: bool = false,
     in_call: bool = false,
@@ -281,14 +263,12 @@ pub const MainLoop = struct {
         return self.add(.{ .id = 0, .kind = .{ .timeout = .{ .interval = interval, .deadline = deadline } }, .callback = plain(@TypeOf(context), callback), .data = toData(context) });
     }
 
-    /// Calls `callback` once after `ms`, replacing what `id` held.
     pub fn after(self: *MainLoop, id: *u32, ms: u32, context: anytype, comptime callback: anytype) void {
         self.cancel(id);
         const deadline = std.Io.Clock.awake.now(self.io).addDuration(.fromMilliseconds(@intCast(ms)));
         id.* = self.add(.{ .id = 0, .kind = .{ .timeout = .{ .interval = null, .deadline = deadline } }, .callback = once(@TypeOf(context), callback), .data = toData(context), .slot = id });
     }
 
-    /// Calls `callback` once when the loop is idle, unless `id` is already pending.
     pub fn later(self: *MainLoop, id: *u32, context: anytype, comptime callback: anytype) void {
         if (id.* == 0) id.* = self.add(.{ .id = 0, .kind = .idle, .callback = once(@TypeOf(context), callback), .data = toData(context), .slot = id });
     }
@@ -423,7 +403,6 @@ pub const MainLoop = struct {
         return true;
     }
 
-    /// Removes the source an owner keeps in `id`, if any, and forgets it.
     pub fn cancel(self: *MainLoop, id: *u32) void {
         if (id.* != 0) _ = self.remove(id.*);
         id.* = 0;

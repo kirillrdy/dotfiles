@@ -1,4 +1,3 @@
-//! Quick-settings layout, hit testing, and pixels. Services live in the controller.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const imaging = @import("desktop-image.zig");

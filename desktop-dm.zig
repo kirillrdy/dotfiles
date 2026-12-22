@@ -1,8 +1,3 @@
-//! Native Zig display manager daemon (`desktop-zig dm`).
-//! Owns the login VT, runs the unprivileged GDM-styled greeter inside a logind
-//! greeter session, authenticates users via unix_chkpwd, opens logind sessions
-//! directly over D-Bus, unlocks desktop-secrets, and runs `desktop-zig.service`
-//! under `systemd --user`.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const Text = @import("desktop-loop").Text;

@@ -1,6 +1,3 @@
-//! A logind session for a compositor, as libseat's logind backend: taking
-//! control of the session, opening DRM and input devices through TakeDevice,
-//! answering PauseDevice and ResumeDevice on VT switches, and switching VTs.
 const std = @import("std");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;

@@ -1,5 +1,3 @@
-//! Pixel-perfect GDM login screen renderer, layout, and hit testing.
-//! No password bytes enter this view; it only receives a character count.
 const std = @import("std");
 const Text = @import("desktop-loop").Text;
 const testing = @import("desktop-testing.zig");

@@ -1,5 +1,3 @@
-//! macOS system calls. Darwin's only stable system interface is libSystem,
-//! so this binding module is where code outside Linux reaches the C library.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 

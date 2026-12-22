@@ -1,4 +1,3 @@
-//! Native, input-transparent Wayland presentation for the application switcher.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
@@ -264,7 +263,6 @@ fn reveal(self: *Switcher) void {
 }
 fn showPreviews(self: *Switcher) !void {
     const allocator = if (self.connection) |value| value.allocator else return;
-    // Previews show every window of the selected window's application.
     var items: PreviewList = .{};
     if (selected(&self.latest)) |active| {
         for (self.latest.items[0..self.latest.len], 0..) |*item, i| if (item == active or sameApp(item, active)) {

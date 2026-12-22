@@ -1,6 +1,3 @@
-//! Password verification via the setuid unix_chkpwd helper, without libpam.
-//! Runs off the Wayland thread; the password goes to the helper's stdin and
-//! never appears in arguments or environment variables.
 const std = @import("std");
 const linux = std.os.linux;
 
@@ -14,10 +11,7 @@ pub fn authenticate(allocator: std.mem.Allocator, io: std.Io, user: []const u8, 
     return ok;
 }
 
-/// Runs the helper with an empty environment; `password`, when given, is
-/// written NUL-terminated to its stdin, which is then closed. Stdin is a
-/// socket rather than a pipe so a helper that exits early cannot kill us
-/// with SIGPIPE.
+/// Stdin is a socket, not a pipe: a helper that exits early must not kill us with SIGPIPE.
 fn runHelper(allocator: std.mem.Allocator, io: std.Io, helper: []const u8, user: []const u8, mode: []const u8, password: ?[]const u8) bool {
     var fds: [2]i32 = .{ -1, -1 };
     if (password != null and linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return false;

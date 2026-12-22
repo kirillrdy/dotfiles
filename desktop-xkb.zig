@@ -1,10 +1,3 @@
-//! XKB keymaps, keyboard state and Compose sequences without xkbcommon.
-//!
-//! Wayland compositors send keymaps in xkbcommon's compiled text format: every
-//! section is complete, with no includes. This reads that format and follows
-//! xkbcommon's rules for what it leaves implicit: automatic key types, virtual
-//! modifier mapping through interpret statements, and key repeat. Modifier
-//! state comes from the compositor, so key actions are not interpreted.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const tables = @import("keysym-tables");
@@ -48,8 +41,6 @@ pub fn toUnicode(keysym: u32) u21 {
     return tables.unicode[index].cp;
 }
 
-/// Letter case for ASCII and Latin-1 keysyms, whose values are their code
-/// points; other scripts have no case here since Caps Lock is never used.
 fn isLower(keysym: u32) bool {
     return (keysym >= 'a' and keysym <= 'z') or (keysym >= 0xe0 and keysym <= 0xfe and keysym != 0xf7);
 }
@@ -155,7 +146,6 @@ fn indexOfPunct(tokens: []const Token, char: u8) ?usize {
 
 const Entry = struct { mods: u32, mask: u32 = 0, level: u32, preserve: u32 = 0, preserve_mask: u32 = 0 };
 const Type = struct { name: []const u8, mods: u32 = 0, mask: u32 = 0, entries: std.ArrayList(Entry) = .empty };
-/// A level's keysyms, as a range of `Keymap.symbols`.
 const Level = struct { start: u32, len: u32 };
 const Group = struct { type_name: ?[]const u8 = null, type: ?*const Type = null, levels: std.ArrayList(Level) = .empty };
 const Key = struct {
@@ -169,8 +159,6 @@ const Key = struct {
 const Match = enum { exactly, all, none, any, any_or_none };
 const Interpret = struct { keysym: u32, match: Match, mods: u32, level_one: bool, virtual_mod: ?u32, repeat: bool };
 
-/// Names (modifiers, types, keys) are slices of the parsed source and only
-/// the real modifier names are read after `parse` returns.
 pub const Keymap = struct {
     allocator: std.mem.Allocator,
     mod_names: std.ArrayList([]const u8) = .empty,
@@ -245,7 +233,6 @@ pub const Keymap = struct {
         }
         var names = self.names.valueIterator();
         while (names.next()) |code| max = @max(max, code.*);
-        // A later keycodes section replaces the keys; symbols come after, so they hold no groups yet.
         allocator.free(self.keys);
         self.keys = &.{};
         self.keys = try allocator.alloc(Key, max + 1);
@@ -425,7 +412,6 @@ pub const Keymap = struct {
         return keysymFromName(token.text) orelse NoSymbol;
     }
 
-    /// Replaces the group's levels; replaced keysyms stay unused in `symbols`.
     fn levels(self: *Keymap, target: *Group, tokens: []const Token) !void {
         const allocator = self.allocator;
         var result: std.ArrayList(Level) = .empty;
@@ -552,7 +538,6 @@ pub const Keymap = struct {
         for (self.keys) |*key| {
             if (!key.defined) continue;
             for (key.groups.items) |*g| {
-                // Without a declared type, pick one from the first levels' symbols.
                 const items = g.levels.items;
                 var first: [4]u32 = @splat(NoSymbol);
                 const known = @min(items.len, first.len);
@@ -682,7 +667,6 @@ pub const ComposeTable = struct {
     allocator: std.mem.Allocator,
     nodes: std.ArrayList(Node) = .empty,
     edges: std.AutoHashMapUnmanaged(u64, u32) = .empty,
-    /// Every node's text, back to back.
     strings: std.ArrayList(u8) = .empty,
 
     const Node = struct { leaf: bool = false, text_start: u32 = 0, text_len: u32 = 0, keysym: u32 = NoSymbol };
@@ -702,7 +686,6 @@ pub const ComposeTable = struct {
         allocator.destroy(self);
     }
 
-    /// The text is `strings[text_start..]`; an overridden sequence's old text stays unused there.
     fn add(self: *ComposeTable, sequence: []const u32, text_start: usize, keysym: u32) !void {
         const allocator = self.allocator;
         var node: u32 = 0;
@@ -746,7 +729,6 @@ pub const ComposeTable = struct {
         locale_dir: []const u8,
         locale: []const u8,
 
-        /// Caller owns the returned path.
         fn localeFile(self: Context, allocator: std.mem.Allocator) ?[]const u8 {
             var name = self.locale;
             if (std.mem.eql(u8, name, "C") or std.mem.eql(u8, name, "POSIX")) name = "en_US.UTF-8";
@@ -759,7 +741,6 @@ pub const ComposeTable = struct {
             return std.fmt.allocPrint(allocator, "{s}/{s}", .{ self.locale_dir, file }) catch |err| oom(err);
         }
 
-        /// Caller owns the returned name.
         fn lookup(self: Context, allocator: std.mem.Allocator, registry: []const u8, name: []const u8, right_to_left: bool) ?[]const u8 {
             const path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ self.locale_dir, registry }) catch |err| oom(err);
             defer allocator.free(path);
@@ -830,7 +811,6 @@ pub const ComposeTable = struct {
             }
             if (!valid or count == 0) continue;
             line = std.mem.trim(u8, line[colon + 1 ..], " \t");
-            // The text is unescaped straight onto `strings` and dropped again if the line is skipped.
             const text_start = self.strings.items.len;
             if (line.len > 0 and line[0] == '"') {
                 var i: usize = 1;
@@ -861,7 +841,6 @@ pub const ComposeTable = struct {
         }
     }
 
-    /// Caller owns the returned path.
     fn expand(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, path: []const u8, context: Context) ?[]const u8 {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
@@ -1019,7 +998,6 @@ test "compose sequences complete, cancel, ignore modifiers and override prefixes
         \\<dead_acute> <dead_acute> : "´"
         \\<dead_acute> <dead_acute> : "''"
     , .{ .io = std.testing.io, .environ = &environ, .locale_dir = "/nonexistent", .locale = "C" }, 0);
-    // us(intl) evdev codes: 40 dead_acute, 41 dead_grave, 42 Shift_L, 18 e, 24 o, 44 z, 45 x, 46 c, 53 slash.
     const map = try Keymap.parse(std.testing.allocator, @import("xkb-reference").us_intl);
     var keyboard: Keyboard = .{ .map = map, .state = .{ .keymap = map }, .compose = .{ .table = table } };
     defer keyboard.deinit();
@@ -1170,7 +1148,6 @@ pub const Keyboard = struct {
         var value: []const u8 = undefined;
         if (self.compose) |*compose| {
             const sym = self.symbol(code);
-            // Modifier keysyms (Shift..Hyper, ISO level/group, Mode_switch, Num_Lock) leave the sequence alone.
             if (!((sym >= 0xffe1 and sym <= 0xffee) or (sym >= 0xfe01 and sym <= 0xfe13) or sym == 0xff7e or sym == 0xff7f)) {
                 const from: u32 = if (compose.table.nodes.items[compose.node].leaf) 0 else compose.node;
                 compose.previous = from;

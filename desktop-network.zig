@@ -1,4 +1,3 @@
-//! Shared, event-driven network state via systemd-networkd and iwd on the system bus.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");
@@ -336,7 +335,6 @@ pub const Service = struct {
         for (parsed[0]) |entry| {
             self.ordered_networks.append(self.allocator, .{
                 .path = z(self.allocator, entry[0].value),
-                // iwd reports dBm * 100; -90..-30 dBm maps to 0..100.
                 .strength = @intCast(@divTrunc(std.math.clamp(@as(i32, entry[1]), -9000, -3000) + 9000, 60)),
             }) catch |err| oom(err);
         }

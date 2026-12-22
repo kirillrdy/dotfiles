@@ -1,4 +1,3 @@
-//! Opt-in Wayland input for native surfaces. Passive clients never bind seats.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const wl = @import("wayland-client");

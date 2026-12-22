@@ -1,5 +1,3 @@
-//! Typed panel updates. An `Update` owns every string and slice it holds,
-//! except `Graph.colors`, which point at static palettes; `deinit` frees them.
 const std = @import("std");
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
@@ -188,7 +186,6 @@ pub const Monitor = struct {
         return result;
     }
 };
-/// Adds an empty item that `out` owns, so a failure while filling it is freed with `out`.
 fn append(allocator: std.mem.Allocator, out: *Update) !?*Item {
     const old = out.items orelse return null;
     const items = try allocator.alloc(Item, old.len + 1);
@@ -272,7 +269,6 @@ pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
             stats = .{ .f_blocks = volume.blocks, .f_bfree = volume.free, .f_frsize = @intCast(volume.block_size) };
             break :blk true;
         } else linux.errno(linux.syscall2(.statfs, @intFromPtr("/"), @intFromPtr(&stats))) == .SUCCESS;
-        // Fragment-sized blocks; reserved free blocks count as unused.
         if (queried) {
             const block_size: u128 = @intCast(stats.f_frsize);
             const total = @as(u128, stats.f_blocks) * block_size;

@@ -1,4 +1,3 @@
-//! Native Adwaita-style drawing primitives shared by settings pages.
 const std = @import("std");
 const decode = @import("desktop-decode.zig");
 const imaging = @import("desktop-image.zig");

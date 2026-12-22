@@ -1,4 +1,3 @@
-//! Raster form controls hosted directly in native Wayland windows.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
@@ -150,7 +149,6 @@ pub const Form = struct {
         self.items.shrinkRetainingCapacity(count);
         self.relayout();
     }
-    /// Replaces a label's text.
     pub fn setTitle(self: *Form, id: usize, value: []const u8) void {
         const field = self.get(id);
         std.debug.assert(field.entry == null);
@@ -160,7 +158,6 @@ pub const Form = struct {
         field.invalidate();
         self.redraw();
     }
-    /// Replaces an entry's text without reporting an edit. Setting "" never fails.
     pub fn setValue(self: *Form, id: usize, value: []const u8) error{InvalidText}!void {
         const entry = self.get(id).entry.?;
         if (std.mem.eql(u8, entry.buffer.value(), value)) return;
@@ -168,7 +165,7 @@ pub const Form = struct {
         self.updating = true;
         defer self.updating = false;
         entry.clear();
-        entry.insert(value) catch unreachable; // validated above, into an empty buffer
+        entry.insert(value) catch unreachable;
         self.redraw();
     }
     pub fn setChecked(self: *Form, id: usize, checked: bool) void {

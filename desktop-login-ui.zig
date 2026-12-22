@@ -1,5 +1,3 @@
-//! Shared UI primitives for the display manager greeter and the session lock
-//! screen. No credentials ever enter the drawing helpers.
 const std = @import("std");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");

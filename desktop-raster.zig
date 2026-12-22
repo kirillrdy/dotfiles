@@ -1,4 +1,3 @@
-//! Native-endian ARGB shared-memory drawing, independent of Cairo and GTK.
 const std = @import("std");
 const vec = @import("desktop-path.zig");
 
@@ -27,7 +26,6 @@ pub const Color = struct {
         return .{ .red = self.red, .green = self.green, .blue = self.blue, .alpha = self.alpha * opacity };
     }
 };
-/// Packs straight-alpha channels into premultiplied ARGB.
 pub fn premultiplyRgba(red: u32, green: u32, blue: u32, alpha: u32) u32 {
     return (alpha << 24) | ((red * alpha + 127) / 255) << 16 | ((green * alpha + 127) / 255) << 8 | (blue * alpha + 127) / 255;
 }
@@ -64,8 +62,6 @@ pub fn mask(target: Buffer, rect: Region, coverage: []const u8, color: Color) vo
     maskColors(target, rect, coverage, &.{}, color);
 }
 
-/// Paints `coverage` in `color`, except where `colors` (empty, or one
-/// premultiplied pixel each) has its own, which only takes the color's alpha.
 pub fn maskColors(target: Buffer, rect: Region, coverage: []const u8, colors: []const u32, color: Color) void {
     const opacity: u32 = @intFromFloat(@round(std.math.clamp(color.alpha, 0, 1) * 255));
     std.debug.assert(coverage.len == @as(usize, rect.width) * rect.height);
@@ -219,7 +215,6 @@ pub const Canvas = struct {
     scale: f64,
     origin: Point = .{ .x = 0, .y = 0 },
 
-    /// The pixels that `bounds` can touch, as left, top, right and bottom.
     fn clip(self: Canvas, bounds: Rect) [4]usize {
         const width: f64 = @floatFromInt(self.target.width);
         const height: f64 = @floatFromInt(self.target.height);

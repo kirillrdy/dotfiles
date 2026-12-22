@@ -1,6 +1,3 @@
-//! The session's lock screen: overlay layer surfaces guarded by the
-//! compositor's in-process desk lock state. Only successful authentication
-//! unlocks; destroying a locker without unlocking leaves the session locked.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");

@@ -1,10 +1,3 @@
-//! The desktop compositor: Wayland server state on desktop-wire-server.zig,
-//! composition with Vulkan through desktop-vulkan.zig, and displays and input
-//! through DRM, evdev and logind.
-//! Outputs are headless or real displays.
-//!
-//! Shared-memory buffers are copied on commit and released at once, so clients
-//! may reuse them immediately.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const Image = @import("desktop-raster.zig").Image;
@@ -46,7 +39,6 @@ fn removeItem(comptime T: type, list: *std.ArrayList(T), value: T) void {
     };
 }
 
-/// Swaps width and height for the quarter-turn transforms.
 fn oriented(transform: u32, size: [2]u32) [2]u32 {
     return if (transform & 1 != 0) .{ size[1], size[0] } else size;
 }
@@ -1531,7 +1523,6 @@ pub const Output = struct {
         return self.label.slice();
     }
 
-    /// The size before its transform, as modes describe it.
     fn modeSize(self: *const Output) [2]u32 {
         return oriented(self.transform, .{ self.width, self.height });
     }
@@ -1780,7 +1771,6 @@ pub const Output = struct {
             };
             if (self.comp.wallpaper_texture) |texture| {
                 const rect: Gpu.Rect = .{ .x = 0, .y = 0, .width = @floatFromInt(self.width), .height = @floatFromInt(self.height) };
-                // Scale the wallpaper to cover the output, cropping the overflow evenly.
                 var uv: Gpu.UvMap = Gpu.UvMap.identity;
                 if (image.width != 0 and image.height != 0 and self.width != 0 and self.height != 0) {
                     const sw: f64 = @floatFromInt(image.width);
@@ -1914,8 +1904,6 @@ fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keyma
     return .{ .fd = fd, .size = @intCast(size), .map = xkb.Keymap.parse(allocator, text) catch null };
 }
 
-/// The letter keys: clients that also look at key codes see ordinary typing,
-/// not Escape or a function key.
 fn clientKeymap(allocator: std.mem.Allocator, io: std.Io, fd: wire.Fd, size: u32) Keymap {
     var original: Keymap = .{ .fd = fd, .size = size };
     if (size == 0 or size > 1 << 20) return original;
@@ -2187,8 +2175,6 @@ const Seat = struct {
         if (keymap.map) |map| self.trackModifiers(keymap, map, code, pressed);
     }
 
-    /// Types `text` into the focused window with a keymap made for it, as a
-    /// virtual keyboard would, whatever the layout and modifiers in use.
     fn trackModifiers(self: *Seat, keymap: Keymap, map: *const xkb.Keymap, code: u32, pressed: bool) void {
         if (pressed) {
             const state = keyState(map, self.modifiers);
@@ -5271,7 +5257,6 @@ pub const Drm = struct {
         switch (seat.cursor_mode) {
             .hidden => self.card.setCursor(null, 0, .{ 0, 0 }),
             .surface => if (seat.cursor) |surface| {
-                // Read GPU-held cursor buffers back into pixels.
                 var ready = surface.mapped();
                 if (ready and surface.held != null and surface.cpu_stale) {
                     ready = false;
@@ -5557,7 +5542,6 @@ const default_cursor = blk: {
     };
 };
 
-/// Unit tests render headless, without a display.
 pub const Mode = enum { session, headless, greeter };
 const headless_size = [2]u32{ 1280, 720 };
 
@@ -5641,7 +5625,6 @@ pub const Handle = struct {
         };
     }
 
-    /// Fails only before `ready` is set.
     fn serve(self: *Handle) !void {
         const allocator = self.allocator;
         const server = try wire.Server.create(allocator, self.io, self.environ);
@@ -6081,7 +6064,6 @@ test "keyboards switch layouts on the keymap's group keys" {
     defer keymap.deinit(std.testing.io);
     const map = keymap.map orelse return error.Keymap;
     var state: xkb.State = .{ .keymap = map };
-    // Left Alt holds Mod1.
     state.update(1 << 3, 0, 0, 0);
     try std.testing.expectEqual(keysyms.ISO_Next_Group, state.keysym(42 + 8));
     state.update(0, 0, 0, 1);

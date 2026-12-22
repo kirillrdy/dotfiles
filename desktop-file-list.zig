@@ -1,5 +1,3 @@
-//! Local file enumeration and portal filters.
-//! Directories are read in a std.Io task and results are delivered on the main loop.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
@@ -119,7 +117,6 @@ pub const Scan = struct {
         const allocator = self.allocator;
         const listing = try paths.list(allocator, self.io, self.path);
         defer allocator.free(listing);
-        // Each name moves into its entry; names not yet moved are freed on error.
         var index: usize = 0;
         errdefer for (listing[index..]) |item| allocator.free(item.name);
         const hidden_path = try std.fmt.allocPrint(allocator, "{s}/.hidden", .{std.mem.trimEnd(u8, self.path, "/")});
@@ -140,8 +137,6 @@ pub const Scan = struct {
                 });
             const label = try displayName(allocator, item.name);
             errdefer allocator.free(label);
-            // GLib's g_utf8_collate_key_for_filename on bytes: dots sort first and
-            // digit runs compare by value, so "file9" comes before "file10".
             const sentinel = "\x01\x01\x01";
             var key: std.ArrayList(u8) = .empty;
             defer key.deinit(allocator);

@@ -1,6 +1,3 @@
-//! Xcursor themes without libXcursor: finds a cursor by name in a theme
-//! (following Inherits=) on the XCURSOR_PATH, and decodes the image whose
-//! nominal size is closest to the one asked for.
 const std = @import("std");
 const paths = @import("desktop-paths.zig");
 

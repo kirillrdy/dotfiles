@@ -1,4 +1,3 @@
-//! The desktop-zig executable: the compositor and the shell on it run in one process; other verbs are helpers or forward to that shell.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
@@ -214,7 +213,6 @@ pub fn main(init: std.process.Init) !void {
     defer main_loop.deinit();
     const loop = &main_loop;
     try paths.setupDataDirs(environ, allocator);
-    // One allocation on POSIX: the slice of pointers into argv.
     const args = try init.minimal.args.toSlice(allocator);
     defer allocator.free(args);
     var handle: ?*compositor.Handle = null;

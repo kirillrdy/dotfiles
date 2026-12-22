@@ -1,5 +1,3 @@
-//! Media-key controller and passive Wayland overlays. Device calls are serialized
-//! asynchronously; repeated steps coalesce while a backend is busy.
 const native = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 const std = @import("std");

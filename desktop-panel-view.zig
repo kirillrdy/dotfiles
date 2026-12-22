@@ -1,4 +1,3 @@
-//! Cached native panel content and Claude/Antigravity usage controls.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");

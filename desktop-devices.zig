@@ -1,4 +1,3 @@
-//! Session-owned device connections shared by panel indicators and controls.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");

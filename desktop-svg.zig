@@ -1,8 +1,3 @@
-//! SVG rendering for icons and application artwork, independent of librsvg.
-//! Supports shapes, paths, transforms, CSS (type, class and id selectors),
-//! linear and radial gradients, patterns, clip paths, luminance masks, group
-//! opacity, `use`, embedded PNG images, `feColorMatrix` filters and GTK's
-//! symbolic icon recoloring. Text, markers and other filters are not drawn.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const vec = @import("desktop-path.zig");
@@ -30,12 +25,8 @@ pub const Options = struct {
     opacity: f64 = 1,
 };
 
-/// `owned` marks values that were unescaped into their own allocation; the
-/// others, like all names, point into the parsed data.
 const Attribute = struct { name: []const u8, value: []const u8, owned: bool = false };
 
-/// Nodes, their attribute and child lists and their text belong to the
-/// document; release a tree with `free`.
 const Node = struct {
     name: []const u8,
     attributes: []Attribute = &.{},
@@ -68,7 +59,6 @@ const Declaration = struct { name: []const u8, value: []const u8, important: boo
 const Rule = struct {
     tag: ?[]const u8,
     id: ?[]const u8,
-    /// Ranges into the document's `classes` and `declarations`.
     classes: [2]u32,
     specificity: u32,
     order: u32,
@@ -89,8 +79,6 @@ pub const Align = struct {
     slice: bool = false,
 };
 
-/// Borrows the parsed data: names and values without entities point into it,
-/// so it must outlive the document.
 pub const Document = struct {
     root: *Node,
     ids: std.StringHashMapUnmanaged(*Node) = .empty,
@@ -143,8 +131,6 @@ pub const Document = struct {
         for (node.children) |child| try self.index(gpa, child, depth + 1);
     }
 
-    /// Replaces the style element's text with a copy without comments, which
-    /// the rules then point into.
     fn parseCss(self: *Document, gpa: std.mem.Allocator, node: *Node) !void {
         if (std.mem.indexOf(u8, node.text, "/*") != null) {
             const source = node.text;
@@ -334,7 +320,6 @@ fn isNameChar(c: u8) bool {
 fn parseXml(gpa: std.mem.Allocator, data: []const u8) !*Node {
     var custom: std.StringHashMapUnmanaged([]const u8) = .empty;
     defer custom.deinit(gpa);
-    // Open elements; each joins its parent's children when it closes.
     const Building = struct { node: *Node, children: std.ArrayList(*Node) = .empty, text: std.ArrayList(u8) = .empty };
     var stack: std.ArrayList(Building) = .empty;
     defer stack.deinit(gpa);
@@ -866,7 +851,6 @@ const Style = struct {
     }
 };
 
-/// Caller owns the returned slice; invalid or "none" gives an empty one.
 fn parseDashes(allocator: std.mem.Allocator, text: []const u8) ![]const f64 {
     if (std.mem.eql(u8, text, "none")) return &.{};
     var values: std.ArrayList(f64) = .empty;

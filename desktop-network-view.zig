@@ -1,4 +1,3 @@
-//! GNOME-style network pages. The controller owns networkd and iwd operations.
 const std = @import("std");
 const form = @import("desktop-form.zig");
 const raster = @import("desktop-raster.zig");

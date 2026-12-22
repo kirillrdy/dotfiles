@@ -1,4 +1,3 @@
-//! Native Linux power-supply monitoring, shared by the panel and system power policy.
 const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
@@ -428,7 +427,6 @@ pub const Service = struct {
                 .NOBUFS => return if (result == .power) .power else .lost,
                 else => return .closed,
             }
-            // Only complete kernel uevents (pid 0, NUL-terminated) for power supplies count.
             if (size < @sizeOf(@TypeOf(sender)) or count >= buffer.len or sender.pid != 0) continue;
             const payload = buffer[0..@intCast(count)];
             if (payload.len == 0 or payload[payload.len - 1] != 0) continue;

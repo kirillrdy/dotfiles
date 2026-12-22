@@ -1,7 +1,3 @@
-//! Generate keysym name and Unicode tables for desktop-xkb.zig from
-//! xkbcommon-keysyms.h: the names xkbcommon accepts and writes in keymaps.
-//! It is read as data; nothing from xkbcommon is linked.
-//! Usage: keysym-tables OUTPUT xkbcommon-keysyms.h
 const std = @import("std");
 
 const Name = struct { name: []const u8, keysym: u32 };

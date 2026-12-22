@@ -1,14 +1,9 @@
-//! GKeyFile-style `[group]` / `key=value` files: desktop entries, mimeapps
-//! lists and icon theme indexes. Values are not unescaped.
 const std = @import("std");
 
-/// Groups, keys and values point into the parsed bytes. A key repeated in a
-/// group keeps every entry; lookups return the last one.
 pub const KeyFile = struct {
     allocator: std.mem.Allocator,
     first_group: ?[]const u8 = null,
     entries: std.ArrayList(Entry) = .empty,
-    /// The bytes the entries point into, when this key file owns them.
     data: []const u8 = &.{},
 
     pub const Entry = struct { group: []const u8, key: []const u8, value: []const u8 };
@@ -43,7 +38,6 @@ pub const KeyFile = struct {
         return self;
     }
 
-    /// Reads and parses `path`; the key file owns the bytes.
     pub fn load(allocator: std.mem.Allocator, io: std.Io, path: []const u8, limit: usize) ?KeyFile {
         const data = @import("desktop-paths.zig").readFile(allocator, io, path, limit) catch return null;
         var file = parse(allocator, data) catch {
@@ -69,7 +63,6 @@ pub const KeyFile = struct {
         return std.mem.eql(u8, value, "true") or std.mem.eql(u8, value, "1");
     }
 
-    /// Splits a `;`-separated value, skipping empty items.
     pub fn list(self: *const KeyFile, group: []const u8, key: []const u8) std.mem.TokenIterator(u8, .scalar) {
         return std.mem.tokenizeScalar(u8, self.string(group, key) orelse "", ';');
     }

@@ -1,17 +1,4 @@
-//! GPU compositing for the native compositor: Vulkan drawing into buffers
-//! that the DRM backend scans out, or into offscreen images. Surfaces are
-//! drawn as textured quads with premultiplied alpha, as wlroots draws them.
-//!
-//! Scanout buffers are allocated by Vulkan in layouts the display takes and
-//! shared with it as dmabufs. xe scans out only buffers it allocates for the
-//! display, so on xe cards those are imported into Vulkan instead. A card
-//! without a Vulkan driver of its own (a virtual display) gets linear buffers
-//! of its own, which Mesa's lavapipe draws into.
-//!
-//! Frames are recorded into two command buffers submitted together: the first
-//! uploads pixels and takes client buffers over from their queue, the second
-//! draws. Up to three frames are in flight; an image released while a frame
-//! may still use it is destroyed once that frame's fence signals.
+//! xe scans out only buffers it allocated for the display, so those are imported into Vulkan.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
@@ -999,7 +986,6 @@ pub const Renderer = struct {
         if (!self.dmabufs or planes.len == 0 or planes.len > 4) return null;
         const modifier = planes[0].modifier;
         if (modifier == modifier_invalid) return null;
-        // Every plane must use the same modifier and the same file.
         for (planes[1..]) |plane| {
             if (plane.modifier != modifier) return null;
             if (plane.fd == planes[0].fd) continue;
@@ -1605,7 +1591,6 @@ test "integration: Vulkan draws into scanout buffers on every GPU" {
             continue;
         };
         defer renderer.deinit();
-        // Displays do not scan out a software renderer's memory; the compositor copies it.
         if (std.mem.startsWith(u8, renderer.name(), "llvmpipe")) continue;
         const target = try renderer.createTarget(256, 128, &.{}, false);
         defer target.destroy();
@@ -1658,7 +1643,6 @@ test "integration: displays take the scanout buffers Vulkan allocates" {
             continue;
         };
         defer renderer.deinit();
-        // Displays do not scan out a software renderer's memory; the compositor copies it.
         if (std.mem.startsWith(u8, renderer.name(), "llvmpipe")) continue;
         const layouts = [_]?u64{ null, 0x0100000000000010, 0x0100000000000011, 0x0100000000000009, 0x0100000000000001 };
         for (layouts) |layout| {

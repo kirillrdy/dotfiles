@@ -1,4 +1,3 @@
-//! Locked native entry. Masked responses never enter text layouts; PAM can opt into echo.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");

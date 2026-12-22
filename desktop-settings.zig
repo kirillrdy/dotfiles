@@ -1,10 +1,8 @@
-//! One settings window with Wi-Fi, Network, Sound, and Power pages.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 pub const Sound = struct {
-    //! Native Wayland sound settings with asynchronous PipeWire controls.
     const audio = @import("desktop-audio.zig");
     const sound_view = @import("desktop-sound-view.zig");
     const host = @import("desktop-window.zig");
@@ -392,7 +390,6 @@ pub const Settings = struct {
         const self = active(form) orelse return true;
         return if (self.mode == .sound) self.sound.?.key(surface, symbol, modifiers, pressed) else self.form_input.symbol.?(self.ui, surface, symbol, modifiers, pressed);
     }
-    /// The settings behind a form, unless closed or blocked by a dialog.
     fn active(form: *native.Form) ?*Settings {
         const self: *Settings = @ptrCast(@alignCast(form.context));
         return if (self.closed or self.window.blocked()) null else self;
@@ -543,7 +540,7 @@ pub const Settings = struct {
     fn addNetworkRow(self: *Settings, title: []const u8, row: network_view.Row) void {
         var next = row;
         next.key = self.allocator.dupe(u8, row.key) catch |err| oom(err);
-        next.item = self.ui.add(.button, title, false) catch |err| oom(@errorCast(err)); // only entries can fail otherwise
+        next.item = self.ui.add(.button, title, false) catch |err| oom(@errorCast(err));
         if (self.view.page == .saved) next.remove = self.ui.add(.button, "Forget", false) catch |err| oom(@errorCast(err));
         self.rows.append(self.allocator, next) catch |err| oom(err);
     }

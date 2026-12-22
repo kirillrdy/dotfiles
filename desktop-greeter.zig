@@ -1,5 +1,3 @@
-//! The GDM-like greeter: layer surfaces on every output over the shared Wayland client.
-//! Runs unprivileged inside an embedded compositor; sends auth/power requests to desktop-dm.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const user_db = @import("desktop-users.zig");

@@ -1,4 +1,3 @@
-//! Portal file chooser with native Zig form controls and asynchronous file enumeration.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const keyboard = @import("desktop-xkb.zig");
@@ -11,7 +10,6 @@ const boolean = Options.boolean;
 const form = @import("desktop-form.zig");
 const files = @import("desktop-file-list.zig");
 const browser = struct {
-    //! GNOME Files picker geometry and rendering, independent of portal requests.
     const prefs = @import("desktop-preferences-view.zig");
     const raster = @import("desktop-raster.zig");
     const DateTime = @import("desktop-datetime.zig").DateTime;
@@ -328,15 +326,12 @@ pub const Dialog = struct {
     view: browser.View = .{},
     read_only: ?usize = null,
     dynamic_start: usize = 0,
-    /// Borrowed from `history`, which owns every visited folder.
     folder: []const u8 = "",
     listing: ?*files.Scan = null,
     pending: ?*files.Scan = null,
     pending_count: usize = 0,
-    /// Empty when no file should be selected after the next scan.
     initial_file: std.ArrayList(u8) = .empty,
     accept_after_scan: bool = false,
-    /// Empty until Save is pressed once on an existing file.
     overwrite: std.ArrayList(u8) = .empty,
     finished: bool = false,
     finish_idle: u32 = 0,
@@ -412,7 +407,6 @@ pub const Dialog = struct {
         ui.painter = &paint;
         ui.scrolled = mainloop.erase(scrollBy);
         ui.double_clicked = mainloop.erase(activated);
-        // Paths and names borrow from self.options, which lives as long as the dialog.
         const folder = try option(self.options, "current_folder", "ay");
         var initial: []const u8 = if (folder) |value| try bytes(value, false) else dirs.home;
         if (kind == .save) {
@@ -472,7 +466,6 @@ pub const Dialog = struct {
         const allocator = self.allocator;
         const filename = try std.fmt.allocPrint(allocator, "{s}/gtk-3.0/bookmarks", .{self.window.resources.dirs().config});
         defer allocator.free(filename);
-        // A missing or unreadable bookmarks file only leaves the bookmarks out.
         const contents = disk.readFile(allocator, self.window.io, filename, 1 << 20) catch |err| switch (err) {
             error.OutOfMemory => |e| oom(e),
             else => return,
@@ -549,7 +542,6 @@ pub const Dialog = struct {
     }
     fn addFilter(self: *Dialog, value: dbus.Value) !void {
         try validateFilter(value);
-        // Names and patterns borrow from value, which lives in self.options.
         const allocator = self.allocator;
         try self.filters.ensureUnusedCapacity(allocator, 1);
         const items = value.structure[1].array.items;
@@ -629,9 +621,7 @@ pub const Dialog = struct {
     }
     pub fn navigate(self: *Dialog, path: []const u8) error{InvalidFileName}!void {
         if (!std.fs.path.isAbsolute(path) or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidFileName;
-        // History owns every folder; navigating through history reuses its entry.
         const copy = if (self.history_navigation) path else self.allocator.dupe(u8, path) catch |err| oom(err);
-        // The location entry cannot show every path, such as one with a newline.
         self.ui.setValue(self.view.path, copy) catch {
             self.ui.setValue(self.view.path, "") catch unreachable;
         };
@@ -735,7 +725,7 @@ pub const Dialog = struct {
         const last = @min(first + window_items, self.visible_entries.items.len);
         for (self.visible_entries.items[first..last], first..) |index, ordinal| {
             const entry = listing.entries.items[index];
-            const id = self.ui.add(.toggle, entry.label, false) catch |err| oom(@errorCast(err)); // only entries can fail otherwise
+            const id = self.ui.add(.toggle, entry.label, false) catch |err| oom(@errorCast(err));
             self.ui.setChecked(id, entry.selected);
             const extension = std.fs.path.extension(entry.name);
             const icon: []const u8 = if (entry.directory)
@@ -854,7 +844,7 @@ pub const Dialog = struct {
                 for (self.rows.items) |other| self.ui.setChecked(other.item, self.listing.?.entries.items[other.entry].selected);
             } else self.selection_anchor = row.ordinal;
             self.ui.setChecked(id, entry.selected);
-            if (self.view.name) |name| if (selected) self.ui.setValue(name, entry.label) catch {}; // a name with a newline is left for the user to type
+            if (self.view.name) |name| if (selected) self.ui.setValue(name, entry.label) catch {};
             self.ui.relayout();
             break;
         };
@@ -1060,7 +1050,6 @@ pub const Dialog = struct {
     fn deliverFinish(self: *Dialog) void {
         self.request.dialogFinished(self.finish_code, self.finish_result);
     }
-    /// Builds the response in result_* storage, which the dialog frees in freeResources.
     fn results(self: *Dialog) !portal_options.Dict {
         const allocator = self.allocator;
         errdefer self.clearResults();

@@ -1,7 +1,3 @@
-//! PipeWire's native protocol over its Unix socket, without libpipewire.
-//! Each message is a 16-byte header (object id, opcode and size, sequence,
-//! descriptor count) followed by a SPA Struct POD. Descriptors sent with a
-//! message arrive as ancillary data and are referenced by index from its body.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
@@ -128,7 +124,6 @@ pub const Connection = struct {
         }
     }
 
-    /// Answers a core ping event, whose body is an id and a sequence number.
     pub fn pong(self: *Connection, body: *Reader) !void {
         const ping_id = try body.int();
         const sequence = try body.int();

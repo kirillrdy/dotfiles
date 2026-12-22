@@ -1,13 +1,9 @@
-//! Volume and mute of the default PipeWire sink and source, which WirePlumber
-//! picks; read and written over the native protocol on the main context.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const devices = @import("desktop-devices.zig");
 const pw_registry = struct {
-    //! PipeWire registry, parameter cache and round trips on the main thread,
-    //! over the native protocol client in desktop-pipewire.zig.
     const wire = @import("desktop-pipewire.zig");
     const defaults = struct {
         const Device = struct { name: []const u8 };
@@ -552,7 +548,6 @@ pub const Service = struct {
     fn notify(self: *Service) void {
         if (!self.stopped) self.owner.audioChanged();
     }
-    /// The registry id of the default sink or source, as WirePlumber chose it.
     fn defaultId(self: *Service, target: Target) ?u32 {
         if (!self.ready) return null;
         const registry = self.registry orelse return null;

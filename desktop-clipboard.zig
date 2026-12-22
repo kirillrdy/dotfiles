@@ -1,4 +1,3 @@
-//! Bounded asynchronous text clipboard for the desktop's data-control protocol.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;

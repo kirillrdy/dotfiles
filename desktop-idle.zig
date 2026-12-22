@@ -1,4 +1,3 @@
-//! Native idle locking and logind suspend coordination. All callbacks run on the MainLoop.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;

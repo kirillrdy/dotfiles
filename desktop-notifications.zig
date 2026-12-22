@@ -1,4 +1,3 @@
-//! Freedesktop notification service with GNOME banners and persistent history.
 const native = @import("desktop-surface.zig");
 const banner = @import("desktop-notification-banner.zig");
 const Resources = @import("desktop-resources.zig").Resources;

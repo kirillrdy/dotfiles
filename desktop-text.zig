@@ -1,7 +1,3 @@
-//! Text layout into grayscale glyph masks, with emoji in color. Font selection and fallbacks are
-//! inline below; desktop-shape.zig shapes, desktop-opentype.zig reads outlines and
-//! desktop-path.zig rasterizes them; markup, line breaking,
-//! ellipsis and alignment are handled here, without Pango.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const fonts = struct {
@@ -32,7 +28,6 @@ const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Mask = struct {
     pixels: []u8,
-    /// Emoji as premultiplied ARGB, one per pixel; empty without any.
     colors: []const u32 = &.{},
     width: u32,
     height: u32,
@@ -49,7 +44,6 @@ pub const Mask = struct {
     pub fn paint(self: Mask, canvas: @import("desktop-raster.zig").Canvas, x: f64, y: f64, color: @import("desktop-raster.zig").Color) void {
         self.paintAt(canvas.target, @as(i32, @intFromFloat((x + canvas.origin.x) * canvas.scale)) + self.left, @as(i32, @intFromFloat((y + canvas.origin.y) * canvas.scale)) + self.top, color);
     }
-    /// Paints with the mask's corner, not the text's origin, at a target pixel.
     pub fn paintAt(self: Mask, target: @import("desktop-raster.zig").Buffer, x: i32, y: i32, color: @import("desktop-raster.zig").Color) void {
         @import("desktop-raster.zig").maskColors(target, .{ .x = x, .y = y, .width = self.width, .height = self.height }, self.pixels, self.colors, color);
     }
@@ -116,7 +110,6 @@ const file_count = @typeInfo(fonts.File).@"enum".field_names.len;
 
 pub const Renderer = struct {
     resources: *Resources,
-    /// Indexed by `fonts.File`; each is opened once, on first use.
     faces: [file_count]?*Face = @splat(null),
     failed: [file_count]bool = @splat(false),
     glyphs: std.AutoHashMapUnmanaged(GlyphKey, Bitmap) = .empty,
@@ -136,7 +129,6 @@ pub const Renderer = struct {
     pub const Options = struct {
         mono: bool = false,
         weight: f64 = 400,
-        /// In logical pixels; `line_height` and `width` are in device pixels.
         size: f64,
         scale: f64 = 1,
         line_height: ?u32 = null,
@@ -330,8 +322,6 @@ fn spanAttributes(text: []const u8, style: *Style) !void {
     }
 }
 
-/// Punctuation, symbols, spaces and combining marks: characters that keep the
-/// previous character's font and never start a word.
 fn isNeutral(c: u21) bool {
     return switch (c) {
         0...0x2F, 0x3A...0x40, 0x5B...0x60, 0x7B...0xBF, 0xD7, 0xF7, 0x0300...0x036F, 0x2000...0x206F, 0x2070...0x20CF, 0x20D0...0x20FF, 0x2100...0x2BFF, 0x3000...0x303F, 0xFE00...0xFE0F, 0xFE30...0xFE4F, 0xFF00...0xFF20, 0x1F000...0x1FAFF => true,
@@ -413,7 +403,6 @@ const Layout = struct {
             var chosen: ?*Face = null;
             if (previous_face) |previous| {
                 const stays = if (previous.font.cblc == null) isNeutral(value) and previous.has(value) else switch (value) {
-                    // Joiners, variation selectors, keycaps and flag tags.
                     0x200D, 0x20E3, 0xFE0E, 0xFE0F, 0xE0020...0xE007F => true,
                     else => previous_value == 0x200D and previous.has(value),
                 };
@@ -487,7 +476,6 @@ const Layout = struct {
                     var offset = start + 1;
                     while (offset < stop) : (offset += 1) {
                         if ((text[offset] & 0xC0) == 0x80) continue;
-                        // Break after spaces, hyphens, dashes and slashes, never before a space.
                         const prev, const next = self.around(offset) orelse continue;
                         if (next == ' ' or next == '\t') continue;
                         if (prev == ' ' or prev == '\t' or prev == '-' or prev == 0x2010 or prev == 0x2013 or prev == 0x2014 or prev == '/') {

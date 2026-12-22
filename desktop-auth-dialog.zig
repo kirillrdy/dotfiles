@@ -1,4 +1,3 @@
-//! Native Wayland authentication dialogs with locked password buffers.
 const std = @import("std");
 const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");

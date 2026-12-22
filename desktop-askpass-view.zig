@@ -1,4 +1,3 @@
-//! Public authentication labels and native geometry. Passwords are drawn by the entry.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const raster = @import("desktop-raster.zig");

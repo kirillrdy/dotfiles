@@ -1,7 +1,3 @@
-//! Native Linux input (evdev) and hotplug (NETLINK_KOBJECT_UEVENT) backend for
-//! the compositor, replacing libinput and libudev. Reads keyboards, relative
-//! mice, absolute pointers (e.g. VM tablets) and multitouch touchpads directly
-//! from /dev/input/event* through kernel ioctls and structs.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
@@ -803,7 +799,6 @@ pub const Device = struct {
             if (other_finger) {
                 t.state = .none;
             } else if (now_us < t.time_us + palm_edge_timeout_us and !edges.contains(x, y)) {
-                // The palm leaves the edge only by moving away from it.
                 const directions: u8 = if (edges.inSideEdge(t.first_x))
                     dir_ne | dir_e | dir_se | dir_sw | dir_w | dir_nw
                 else if (edges.inTopEdge(t.first_y))
@@ -813,8 +808,6 @@ pub const Device = struct {
                 if (directions != 0) {
                     const dx_mm = @as(f64, @floatFromInt(x - t.first_x)) / resolution(self.abs_x);
                     const dy_mm = @as(f64, @floatFromInt(y - t.first_y)) / resolution(self.abs_y);
-                    // libinput's xy_get_direction: up to three neighbouring
-                    // compass directions near the origin, otherwise two.
                     var dirs: u8 = 0;
                     if (@abs(dx_mm) < 2.0 and @abs(dy_mm) < 2.0) {
                         dirs = if (dx_mm > 0 and dy_mm > 0)
@@ -1179,7 +1172,6 @@ pub const Context = struct {
             const ev = std.mem.bytesToValue(InputEvent, bytes[offset..][0..@sizeOf(InputEvent)]);
             dev.processEvent(ev, self.sink());
             if (dev.is_keyboard and ev.type == EV_SYN and ev.code == SYN_DROPPED) {
-                // Key releases may have been dropped: forget held keys.
                 self.activity.dwt.mod_mask = 0;
                 self.activity.dwt.typing_keys = 0;
             }

@@ -1,11 +1,3 @@
-//! OpenType shaping for the desktop's own English text, left to right with the
-//! Latin script. Characters map through cmap; GSUB applies the ligature and
-//! contextual alternate features (rlig, liga, clig, calt) with the lookups
-//! Adwaita Sans has, and for emoji fonts ccmp, which joins sequences: single, ligature and coverage-based chained context.
-//! Glyphs advance by hmtx with HVAR deltas; GPOS pair kerning (kern) adjusts
-//! them, including variation-store deltas for variable fonts; MVAR adjusts
-//! line metrics. Marks, cursive attachment, feature variations and
-//! right-to-left text are not handled.
 const std = @import("std");
 const opentype = @import("desktop-opentype.zig");
 
@@ -29,7 +21,6 @@ pub const Face = struct {
     os2: ?Bytes = null,
     hvar: ?Bytes = null,
     mvar: ?Bytes = null,
-    /// GDEF's item variation store, which GPOS device offsets index into.
     variations: ?Bytes = null,
     gsub: ?Layout = null,
     gpos: ?Layout = null,
@@ -253,8 +244,6 @@ const Layout = struct {
         };
     }
 
-    /// The default language system of the Latin script, or of the font's
-    /// default script.
     fn langSys(self: Layout) ?Bytes {
         const count = self.scripts.u16At(0) catch return null;
         for ([_]u32{ tag("latn"), tag("DFLT"), tag("dflt") }) |candidate| {
@@ -277,7 +266,6 @@ const Layout = struct {
         return offset16(self.lookups, 2 + 2 * @as(usize, index));
     }
 
-    /// The lookups of the required feature and of `features`, in lookup order.
     fn collect(self: Layout, allocator: std.mem.Allocator, features: []const *const [4]u8) ![]u16 {
         var indices: std.ArrayList(u16) = .empty;
         defer indices.deinit(allocator);
@@ -358,8 +346,6 @@ const Shaper = struct {
         return @intCast((@as(i64, value) * self.mult + 32768) >> 16);
     }
 
-    /// The next glyph after `from` that lookups see: ignorable characters
-    /// are skipped.
     fn next(self: *Shaper, from: usize) ?usize {
         var j = from + 1;
         while (j < self.buffer.items.len) : (j += 1) if (!self.buffer.items[j].ignored()) return j;
@@ -512,8 +498,6 @@ const Shaper = struct {
         return self.applyRecords(&positions, input, try sub.from(records_at + 2), try sub.u16At(records_at));
     }
 
-    /// Applies a contextual rule's nested lookups at their input positions,
-    /// keeping the positions in step when a ligature shortens the buffer.
     fn applyRecords(self: *Shaper, positions: *[max_context]usize, matched: usize, records: Bytes, record_count: usize) !?usize {
         var count: isize = @intCast(matched);
         var end: isize = @intCast(positions[matched - 1] + 1);
@@ -564,8 +548,6 @@ const Shaper = struct {
         return @intCast(@max(end, 0));
     }
 
-    /// A device offset's variation delta from GDEF's store; hinting device
-    /// tables for specific sizes are ignored.
     fn deviceDelta(self: *const Shaper, table: Bytes, offset: u16) i32 {
         if (offset == 0) return 0;
         const device = table.from(offset) catch return 0;
@@ -666,7 +648,6 @@ const Shaper = struct {
     }
 };
 
-/// Glyph ids to match, or offsets of coverage tables within `coverages`.
 const Sequence = struct {
     data: Bytes,
     coverages: ?Bytes = null,
@@ -696,8 +677,6 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
     var offset: usize = start;
     while (view.nextCodepointSlice()) |slice| {
         const cp = std.unicode.utf8Decode(slice) catch 0xFFFD;
-        // Default_Ignorable_Code_Point characters a desktop string can carry: soft
-        // hyphen, zero-width and bidi controls, variation selectors and tags.
         const ignorable = switch (cp) {
             0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFE00...0xFE0F, 0xFEFF, 0xFFA0, 0xFFF0...0xFFF8, 0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF => true,
             else => false,

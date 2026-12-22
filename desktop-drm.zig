@@ -1,7 +1,3 @@
-//! Kernel mode setting without libdrm: connector discovery, modes, the
-//! cursor plane and page flips through the DRM ioctls. Frames are drawn by
-//! the GPU (desktop-vulkan.zig) into dmabufs registered as framebuffers;
-//! dumb buffers only hold the cursor.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
@@ -1106,7 +1102,6 @@ pub const syncobj = struct {
             _ = call(self.device, ioctl.syncobj_destroy, &request);
         }
 
-        /// Waits until `point` is submitted (has a fence) or signalled.
         pub fn wait(self: Timeline, io: std.Io, point: u64, timeout_ns: i64, until: enum { submitted, signalled }) bool {
             var handle = self.handle;
             var value = point;

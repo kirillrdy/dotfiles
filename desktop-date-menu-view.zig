@@ -1,4 +1,3 @@
-//! Calendar geometry and native notification history, sharing banner rendering.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const DateTime = @import("desktop-datetime.zig").DateTime;
@@ -185,7 +184,6 @@ pub const View = struct {
                 errdefer allocator.free(body);
                 break :copy .{ .id = notice.id, .created = notice.created, .app = app, .title = title, .body = body, .icon = try allocator.dupe(u8, notice.icon), .actions = actions };
             };
-            // From here the snapshot owns the copy, so next.deinit frees it on error.
             next.cards.appendAssumeCapacity(.{ .view = banner.View.init(allocator, self.io, self.resources, copy, 424) });
             const card = &next.cards.items[next.cards.items.len - 1];
             card.view.history = true;

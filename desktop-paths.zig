@@ -1,5 +1,3 @@
-//! User directories, file queries and file URIs in Zig: XDG base directories,
-//! lexical path canonicalization and RFC 8089 file URIs.
 const std = @import("std");
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
@@ -96,7 +94,6 @@ pub fn list(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]Liste
     return entries.toOwnedSlice(allocator);
 }
 
-/// Reads a whole sysfs attribute, trimmed, without following symlinks.
 pub fn readAttribute(io: std.Io, path: []const u8, buffer: []u8) ![]const u8 {
     var file = try std.Io.Dir.cwd().openFile(io, path, .{ .follow_symlinks = false });
     defer file.close(io);
@@ -109,7 +106,6 @@ pub fn readAttribute(io: std.Io, path: []const u8, buffer: []u8) ![]const u8 {
     return std.mem.trim(u8, buffer[0..size], " \t\r\n");
 }
 
-/// Appends `child` in the user's data directory, then in each of XDG_DATA_DIRS.
 pub fn appendDataDirs(allocator: std.mem.Allocator, out: *std.ArrayList([]const u8), environ: *const std.process.Environ.Map, dirs: *const Dirs, child: []const u8) !void {
     try out.append(allocator, try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dirs.data, child }));
     const system = environ.get("XDG_DATA_DIRS") orelse "";
@@ -152,7 +148,6 @@ pub fn makeDirectories(io: std.Io, path: []const u8, mode: u32) !void {
     if (!isDirectory(io, path)) return error.CreateDirectoryFailed;
 }
 
-/// Reads until end of stream, so it also works for /proc and sysfs files that report size 0.
 pub fn readFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, limit: usize) ![]u8 {
     var file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);

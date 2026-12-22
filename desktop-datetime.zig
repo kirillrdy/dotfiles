@@ -1,9 +1,3 @@
-//! Local wall-clock dates and times, in Zig: the system time zone database
-//! (TZif via std.tz, plus its POSIX TZ footer rule), proleptic Gregorian
-//! calendar arithmetic, and strftime-style formatting with English names.
-//!
-//! A DateTime is a plain local calendar value. Day and month arithmetic keeps
-//! the wall-clock time; only conversion from an instant consults the zone.
 const std = @import("std");
 
 const seconds_per_day = std.time.s_per_day;

@@ -1,4 +1,3 @@
-//! Bounded SPA parameter decoding and fixed-buffer encoding in native byte order.
 const std = @import("std");
 const p = @import("desktop-spa.zig");
 const endian = @import("builtin").cpu.arch.endian();

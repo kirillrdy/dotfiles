@@ -1,6 +1,3 @@
-//! Allowance usage shared by the Claude and Antigravity panel indicators.
-//! Providers parse their service's response into a `Report`;
-//! `update` renders it as remaining budget for the panel and popup.
 const std = @import("std");
 const panel = @import("desktop-panel-data.zig");
 const datetime = @import("desktop-datetime.zig");
@@ -43,12 +40,10 @@ pub fn fetch(allocator: std.mem.Allocator, io: std.Io, options: FetchOptions) !F
 }
 
 pub const Window = struct { used: f64, reset_at: ?i64 = null };
-/// Borrows nothing: `error` is always a string literal.
 const Report = struct {
     name: []const u8,
     windows: [2]?Window = .{ null, null },
     @"error": []const u8 = "",
-    /// Set when the usage service answered with an unexpected HTTP status.
     http_status: ?u16 = null,
 };
 
@@ -64,7 +59,6 @@ fn bearerHeader(allocator: std.mem.Allocator, token: []const u8) !std.http.Heade
     return .{ .name = "Authorization", .value = try std.fmt.allocPrint(allocator, "Bearer {s}", .{token}) };
 }
 
-/// An RFC 3339 JSON string as Unix seconds; null or unparsable text gives null.
 const Timestamp = struct {
     unix: ?i64 = null,
     pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !Timestamp {
@@ -89,7 +83,6 @@ pub fn pace(reset_at: ?i64, now: i64, period: i64) ?f64 {
     return std.math.clamp(left / @as(f64, @floatFromInt(period)) * 100, 0, 100);
 }
 
-/// The result owns all its strings; release it with `Update.deinit`.
 pub fn update(allocator: std.mem.Allocator, zone: *const Zone, report: Report, icon: []const u8, now: i64) !panel.Update {
     const items = try allocator.alloc(panel.Item, 1);
     items[0] = .{};

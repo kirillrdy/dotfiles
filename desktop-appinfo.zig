@@ -1,9 +1,3 @@
-//! Installed applications from XDG desktop entries, in Zig: the application
-//! directories and desktop file IDs, Exec field codes and command-line
-//! parsing, and launching by executing the command.
-//!
-//! Applications are kept in a single list owned by `Resources` and borrowed
-//! by callers.
 const std = @import("std");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
@@ -11,7 +5,6 @@ const paths = @import("desktop-paths.zig");
 const KeyFile = @import("desktop-keyfile.zig").KeyFile;
 const Resources = @import("desktop-resources.zig").Resources;
 
-/// One desktop entry. Entries in `Resources.apps()` live until `Resources.deinit`.
 pub const App = struct {
     allocator: std.mem.Allocator,
     id: []const u8 = "",
@@ -80,8 +73,6 @@ pub const App = struct {
         return self;
     }
 
-    /// Field codes standing alone may expand to one argument or none;
-    /// inside a word only %% and %c expand. The URI goes to the first URI code.
     fn expandWord(self: *const App, allocator: std.mem.Allocator, args: *std.ArrayList([]u8), word: []const u8, uri: *?[]const u8) !void {
         if (word.len == 2 and word[0] == '%') switch (word[1]) {
             'i' => if (self.icon) |icon| {
@@ -90,7 +81,6 @@ pub const App = struct {
             } else return,
             'f', 'F', 'u', 'U' => if (uri.*) |value| {
                 uri.* = null;
-                // %f and %F take a local path; %u and %U take the URI as is.
                 if (std.ascii.toLower(word[1]) == 'u' or std.fs.path.isAbsolute(value)) return appendArg(allocator, args, value);
                 const path = (try paths.pathFromUri(allocator, value)) orelse return;
                 defer allocator.free(path);
@@ -153,8 +143,6 @@ pub fn freeArgv(allocator: std.mem.Allocator, argv: []const []u8) void {
     allocator.free(argv);
 }
 
-/// Splits an Exec line on whitespace; double quotes group words and `\"` is a
-/// literal quote. Free the result with `freeArgv`.
 fn splitCommand(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
     var words: std.ArrayList([]u8) = .empty;
     defer {
@@ -217,7 +205,6 @@ test "detached programs report exec failures" {
     try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, &loop, &.{"desktop-missing-program"}));
 }
 
-/// Free the result with `freeStrings`.
 fn applicationDirectories(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, dirs: *const paths.Dirs) ![]const []const u8 {
     var directories: std.ArrayList([]const u8) = .empty;
     errdefer {
@@ -311,7 +298,6 @@ fn freeKeyFiles(allocator: std.mem.Allocator, files: []KeyFile) void {
     allocator.free(files);
 }
 
-/// The mimeapps.list files, most important first. Free the result with `freeKeyFiles`.
 fn associationLists(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) ![]KeyFile {
     var desktops: std.ArrayList([]const u8) = .empty;
     defer {
@@ -370,7 +356,6 @@ fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []con
     return if (apps.len > 0) apps[0] else null;
 }
 
-/// Desktop file IDs with owned copies, in insertion order.
 const Ids = struct {
     items: std.ArrayList([]const u8) = .empty,
 

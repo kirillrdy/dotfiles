@@ -1,5 +1,3 @@
-//! Toplevel windows on the loop's shared Wayland connection, with explicit lifetimes.
-//! Owner callbacks run outside Wayland dispatch so they may destroy windows.
 const std = @import("std");
 const mainloop = @import("desktop-loop");
 pub const wire = @import("desktop-surface.zig");

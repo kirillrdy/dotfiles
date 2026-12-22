@@ -1,6 +1,3 @@
-//! Lock-screen pixels modelled on GNOME Shell's unlock dialog: a blurred,
-//! dimmed wallpaper with a clock, then an avatar and password prompt.
-//! No credentials enter this view; it only sees a character count.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const raster = @import("desktop-raster.zig");

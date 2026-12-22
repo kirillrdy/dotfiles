@@ -1,4 +1,3 @@
-//! The element scanner behind D-Bus introspection data and Wayland protocol files.
 const std = @import("std");
 
 pub const Tag = struct {

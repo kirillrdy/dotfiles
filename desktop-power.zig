@@ -1,4 +1,3 @@
-//! Direct Linux power controls. The session writes them itself; boot and resume run `power restore`.
 const std = @import("std");
 
 pub const Profile = enum {

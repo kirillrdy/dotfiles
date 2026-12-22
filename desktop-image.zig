@@ -1,4 +1,3 @@
-//! Owned native-endian premultiplied ARGB pixels, independent of toolkit objects.
 const std = @import("std");
 const raster = @import("desktop-raster.zig");
 const Image = raster.Image;

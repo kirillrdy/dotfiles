@@ -1,4 +1,3 @@
-//! Wayland screenshot selection, capture, and in-process shell service.
 const native = @import("desktop-surface.zig");
 const std = @import("std");
 const oom = @import("desktop-loop").oom;

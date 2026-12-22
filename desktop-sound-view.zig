@@ -1,4 +1,3 @@
-//! The Sound settings page: volume and mute of the default output and input.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const raster = @import("desktop-raster.zig");

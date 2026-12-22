@@ -1,5 +1,3 @@
-//! PNG encoding of native-endian XRGB/ARGB capture pixels and decoding of any
-//! standard PNG to premultiplied ARGB, using Zig's zlib; no Cairo or libpng.
 const std = @import("std");
 
 const Image = @import("desktop-raster.zig").Image;

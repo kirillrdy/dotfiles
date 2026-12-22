@@ -1,4 +1,3 @@
-//! Native capture requests on the portal's MainLoop.
 const native = @import("desktop-surface.zig");
 const form = @import("desktop-form.zig");
 const std = @import("std");

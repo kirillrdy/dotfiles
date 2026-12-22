@@ -1,5 +1,3 @@
-//! GNOME 50 app-grid geometry and native pixels. Theme references:
-//! gnome-shell-sass/widgets/{_app-grid,_search-entry}.scss and js/ui/iconGrid.js.
 const std = @import("std");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");

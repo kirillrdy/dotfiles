@@ -1,4 +1,3 @@
-//! Panel data and actions, with shared native popup controllers.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const panel_data = @import("desktop-panel-data.zig");
@@ -214,7 +213,6 @@ fn windowPercent(window: panel_data.Window) ?f64 {
     const percent = window.percent orelse return null;
     return if (std.math.isFinite(percent)) std.math.clamp(percent, 0, 100) else null;
 }
-/// Returns whether anything visible changed.
 pub fn setWindows(view: *native.View, windows: []const panel_data.Window) bool {
     const percent = view.window_percent;
     const pace = view.window_pace;
@@ -240,7 +238,6 @@ pub fn setUsage(allocator: std.mem.Allocator, usage: *native.Usage, content: pan
     usage.error_label.set(allocator, content.@"error");
     usage.enabled = true;
 }
-/// Returns whether anything visible changed, which tooltips are not.
 pub fn setItems(allocator: std.mem.Allocator, view: *native.View, items: []const panel_data.Item) bool {
     var changed = false;
     for (&view.items, 0..) |*item, i| {

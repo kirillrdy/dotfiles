@@ -1,4 +1,3 @@
-//! Native Wayland layer-shell panel hosting native pixel views.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const mainloop = @import("desktop-loop");

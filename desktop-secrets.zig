@@ -1,4 +1,3 @@
-//! Native Secret Service. Bus sessions and prompts belong to their unique caller.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
@@ -281,8 +280,6 @@ const Server = struct {
         };
         return .{ .value = data, .content_type = secret[3] };
     }
-    /// The parameters are always allocated; the value only when the session
-    /// encrypts it, otherwise it borrows the vault. `freeEncoded` matches that.
     fn encode(self: *Server, id: u64, s: *Object, allocator: std.mem.Allocator) !Secret {
         if (self.vault.key == null) return error.IsLocked;
         const v = self.vault.get(id) orelse return error.NoSuchObject;

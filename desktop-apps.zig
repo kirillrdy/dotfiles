@@ -1,4 +1,3 @@
-//! Application discovery, search and selection for the launcher.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");

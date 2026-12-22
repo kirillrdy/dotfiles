@@ -1,7 +1,3 @@
-//! OpenType font reading without FreeType: the sfnt container, character
-//! mapping, TrueType (glyf) outlines and font variations (fvar, avar
-//! and gvar), and color bitmaps (CBLC and CBDT). CFF-flavored fonts have no outlines here. Outlines come out in
-//! font units with y pointing up.
 const std = @import("std");
 const path = @import("desktop-path.zig");
 
@@ -271,7 +267,6 @@ pub const Font = struct {
             var simple_ends: std.ArrayList(u16) = .empty;
             defer simple_ends.deinit(allocator);
             {
-                // Simple glyph: contour end points, run-length flags, then x and y deltas.
                 const contour_count: usize = @intCast(contours);
                 var count: usize = 0;
                 for (0..contour_count) |i| {
@@ -636,7 +631,6 @@ pub const Font = struct {
     }
 };
 
-/// A glyph's coverage in `pixels`, or a premultiplied ARGB picture in `colors`.
 pub const Bitmap = struct {
     left: i32,
     top: i32,
@@ -651,8 +645,6 @@ pub const Bitmap = struct {
     }
 };
 
-/// Scales a glyph's PNG from the first strike, in the only layout Noto Color
-/// Emoji has: index format 1 and image format 17.
 fn renderColor(allocator: std.mem.Allocator, cblc: Bytes, cbdt: Bytes, glyph: u32, size: f64) !Bitmap {
     const array = try cblc.from(try cblc.u32At(8));
     const scale = size / @as(f64, @floatFromInt(@max(1, try cblc.u8At(8 + 45))));

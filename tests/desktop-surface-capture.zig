@@ -1,4 +1,3 @@
-//! Read compositor output pixels independently of the native rendering client.
 const std = @import("std");
 const linux = std.os.linux;
 const sc = @import("../desktop-screenshot.zig");

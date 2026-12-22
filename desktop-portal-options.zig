@@ -1,4 +1,3 @@
-//! Typed portal options and results: `a{sv}` dictionaries of D-Bus values.
 const std = @import("std");
 const dbus = @import("dbus");
 

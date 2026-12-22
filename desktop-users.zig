@@ -1,8 +1,4 @@
-//! The local user and group databases, read from /etc/passwd and /etc/group.
-//!
-//! Lookups use fixed buffers and system calls only, so a forked child may make
-//! them before exec. Like libc's "files" NSS source, they see local accounts
-//! only: accounts from LDAP, systemd-homed or DynamicUser= are not listed.
+//! Fixed buffers and system calls only, so a forked child may call this before exec.
 const std = @import("std");
 const linux = std.os.linux;
 

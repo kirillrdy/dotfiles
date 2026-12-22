@@ -1,6 +1,3 @@
-//! Native Wayland layer surfaces and application windows with SHM rendering.
-//! The shell's modules share one connection per MainLoop through `Client.acquire`;
-//! helpers and tests may open private ones. Both use the Zig wire runtime.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const testing = @import("desktop-testing.zig");

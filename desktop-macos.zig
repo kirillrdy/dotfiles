@@ -1,8 +1,3 @@
-//! The panel's indicators as macOS menu bar items. Each widget keeps the
-//! Linux panel's view and data; the panel view paints it into a bitmap that
-//! becomes the status item's image. Usage widgets open the Linux usage popup
-//! in a borderless panel; the others open their tooltip text as a menu.
-//! AppKit is reached through the Objective-C runtime, so this is a binding module.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const Resources = @import("desktop-resources.zig").Resources;

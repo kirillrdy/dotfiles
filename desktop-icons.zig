@@ -1,4 +1,3 @@
-//! Icon theme lookup in Zig. Images decode through desktop-decode.zig.
 const std = @import("std");
 const Image = @import("desktop-raster.zig").Image;
 const decode = @import("desktop-decode.zig");
@@ -142,7 +141,6 @@ pub const Resolver = struct {
         try self.themes.append(alloc, theme);
         return self.themes.items.len - 1;
     }
-    /// Found paths are written to `found`; the result is a slice of it.
     fn inTheme(self: *Resolver, name: []const u8, size: u32, scale: u32, theme_name: []const u8, visited: *std.ArrayList([]const u8), found: *[4096]u8) anyerror!?[]const u8 {
         for (visited.items) |old| if (std.mem.eql(u8, old, theme_name)) return null;
         if (visited.items.len >= visited.capacity or !validName(theme_name)) return null;
@@ -161,7 +159,6 @@ pub const Resolver = struct {
                 if (dir.size <= 0 or dir.path.len == 0 or dir.path[0] == '/' or std.mem.indexOfScalar(u8, dir.path, 0) != null or parent) continue;
                 const d = dir.distance(size, scale);
                 if (exact and (d != 0 or dir.scale != scale)) continue;
-                // Prefer the nearest size, then downscaling over upscaling, then the closer size, then the exact scale.
                 if (!exact) if (best_dir) |current| {
                     if (d != distance) {
                         if (d > distance) continue;

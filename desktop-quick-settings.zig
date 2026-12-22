@@ -1,4 +1,3 @@
-//! Native Wayland quick-settings popup with asynchronous desktop service controls.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const keyboard = @import("desktop-xkb.zig");
@@ -12,7 +11,6 @@ const battery_backend = @import("desktop-battery.zig");
 const backlight = @import("desktop-backlight.zig");
 const network_backend = @import("desktop-network.zig");
 const session = struct {
-    //! Asynchronous logind actions. Result messages are valid for the callback only.
     const dbus = @import("dbus");
     const name = "org.freedesktop.login1";
     const path = "/org/freedesktop/login1";
@@ -21,8 +19,6 @@ const session = struct {
     const Action = enum { @"suspend", reboot, poweroff, logout };
     const Result = union(enum) { success, cancelled, failure: []const u8 };
 
-    /// Starts the first logind call; the result arrives through `Controls.sessionDone`
-    /// unless this fails.
     fn perform(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, loop: *mainloop.MainLoop, action: Action, controls: *Controls) !*Job {
         const job = try allocator.create(Job);
         errdefer allocator.destroy(job);

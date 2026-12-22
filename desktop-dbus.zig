@@ -1,10 +1,3 @@
-//! A native D-Bus client: bus addresses, SASL EXTERNAL, marshalling and asynchronous calls.
-//!
-//! Values are encoded from Zig types chosen at compile time: integers, bool,
-//! f64, strings ([]const u8), `ObjectPath`, `Signature`, `Bytes`, slices
-//! (arrays), structs and tuples (structures), `Dict` and the dynamic `Value`
-//! (variants). The runtime has no GLib dependency; callers drive it from any
-//! event loop through `getFd`, `readAndDispatch` and `expire`.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const xml_scan = @import("xml");
@@ -57,9 +50,6 @@ pub fn freeProperties(allocator: std.mem.Allocator, properties: Properties) void
     allocator.free(properties.entries);
 }
 
-/// Frees what `Message.read`, `Message.values` and property getters allocate:
-/// slices, dictionaries and the nodes of `Value` trees. Strings and byte arrays
-/// borrow the message bytes and are left alone.
 pub fn free(allocator: std.mem.Allocator, value: anytype) void {
     const T = @TypeOf(value);
     if (T == Value) return switch (value) {
@@ -705,7 +695,6 @@ pub const Message = struct {
     fds: []const i32 = &.{},
     allocator: std.mem.Allocator,
 
-    /// The result borrows the message's strings; release it with `free`.
     pub fn read(self: *const Message, comptime T: type) !T {
         if (!std.mem.eql(u8, self.signature, bodySignature(T))) return error.UnexpectedSignature;
         var reader: Reader = .{ .bytes = self.body, .allocator = self.allocator, .fds = self.fds };
@@ -714,7 +703,6 @@ pub const Message = struct {
         if (reader.position != self.body.len) return error.InvalidMessage;
         return result;
     }
-    /// The result borrows the message's strings; release it with `free`.
     pub fn values(self: *const Message) ![]const Value {
         var reader: Reader = .{ .bytes = self.body, .allocator = self.allocator, .fds = self.fds };
         var result: std.ArrayList(Value) = .empty;
@@ -856,7 +844,6 @@ const MessageHandler = *const fn (context: ?*anyopaque, message: *const Message)
 const Pending = struct { serial: u32, deadline: i64, handler: ReplyHandler, context: ?*anyopaque };
 const Subscription = struct { id: u32, handler: MessageHandler, context: ?*anyopaque, sender: ?[]u8, interface: ?[]u8, member: ?[]u8, path: ?[]u8, arg0: ?[]u8 = null, rule: []u8 };
 
-/// The connection releases the returned value with `free(allocator, value)`.
 const PropertyGetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, allocator: std.mem.Allocator) ?Value;
 const PropertySetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, value: Value) ?Failure;
 pub const Failure = struct { name: []const u8, text: []const u8 };
@@ -1350,7 +1337,6 @@ pub const Connection = struct {
                     if (count == ids.len) break;
                     var sender_ok = item.sender == null;
                     if (item.sender) |expected| if (message.sender) |actual| {
-                        // A well-known name matches whichever unique name owns it.
                         const owner: ?[]const u8 = if (isWellKnown(expected)) for (self.names.items) |watch| {
                             if (std.mem.eql(u8, watch.name, expected)) break watch.owner;
                         } else null else expected;

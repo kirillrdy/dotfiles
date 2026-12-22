@@ -1,4 +1,3 @@
-//! Activities: live window previews, workspace navigation, search and app grid.
 const wire = @import("desktop-surface.zig");
 const std = @import("std");
 const oom = @import("desktop-loop").oom;

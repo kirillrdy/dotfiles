@@ -1,4 +1,3 @@
-//! Shared native popup surface, output selection, and deferred dismissal.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
@@ -94,11 +93,9 @@ pub const Host = struct {
         self.committed = null;
         if (self.surface) |surface| surface.hide();
     }
-    /// Shown and not already on its way out, so it takes input.
     pub fn active(self: *const Host) bool {
         return self.visible and self.close_idle == 0;
     }
-    /// Whether a button event is for the popup's content; a press outside hides it.
     pub fn acceptButton(self: *Host, code: u32, pressed: bool, x: f64, y: f64) bool {
         if (!self.active() or code != 272) return false;
         if (!pressed or self.contains(x, y)) return true;

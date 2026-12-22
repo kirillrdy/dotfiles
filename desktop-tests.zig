@@ -354,8 +354,6 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
     try std.testing.expectEqualStrings("org.freedesktop.DBus.Error.Timeout", state.failure_name.slice());
 
     const id = try client.subscribe("org.example.Owned", "org.example.Echo", "Changed", "/org/example/Object", mainloop.erase(State.signalled), &state);
-    // The bus answers in order, so after this round trip the client holds the
-    // reply to its owner lookup and the match rule is in place before the emits.
     const barrier = try client.callBlocking(.{ .destination = "org.freedesktop.DBus", .path = "/org/freedesktop/DBus", .interface = "org.freedesktop.DBus", .member = "GetId" }, .{}, 5000);
     barrier.deinit();
     try intruder.emit("/org/example/Object", "org.example.Echo", "Changed", .{});
@@ -374,7 +372,6 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
 
     const release = try server.callBlocking(.{ .destination = "org.freedesktop.DBus", .path = "/org/freedesktop/DBus", .interface = "org.freedesktop.DBus", .member = "ReleaseName" }, .{"org.example.Owned"}, 5000);
     release.deinit();
-    // The bus sends NameOwnerChanged before this signal, so it no longer matches.
     try server.emit("/org/example/Object", "org.example.Echo", "Changed", .{});
     for (0..20) |_| {
         for (all) |connection| try connection.readAndDispatch();

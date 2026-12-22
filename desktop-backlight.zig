@@ -1,4 +1,3 @@
-//! Direct sysfs backlight discovery, reading, and brightness changes.
 const std = @import("std");
 
 pub const Device = struct {

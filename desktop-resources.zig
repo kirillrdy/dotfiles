@@ -1,7 +1,3 @@
-//! Data that the parts of a desktop process share and load at most once, on
-//! first use: the user's directories, the MIME database,
-//! the local time zone and the icon theme. `main` creates one
-//! with its allocator and `std.Io` and passes it to the components that need it.
 const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const paths = @import("desktop-paths.zig");

@@ -1,5 +1,3 @@
-//! The desktop's only image decoder. PNG and SVG are decoded in Zig and
-//! painted into owned premultiplied ARGB images. Release results with `Image.deinit`.
 const std = @import("std");
 const png = @import("desktop-png.zig");
 const svg = @import("desktop-svg.zig");

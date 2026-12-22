@@ -1,4 +1,3 @@
-//! Native notification cards shared by Wayland banners and date-menu history.
 const std = @import("std");
 const imaging = @import("desktop-image.zig");
 const raster = @import("desktop-raster.zig");
