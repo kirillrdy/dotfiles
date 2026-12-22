@@ -545,9 +545,9 @@ pub const Server = struct {
     serial: u32 = 0,
     listen_fd: Fd = -1,
     lock_fd: Fd = -1,
-    socket_path: [108:0]u8 = @splat(0),
-    lock_path: [113:0]u8 = @splat(0),
-    socket_name: [32:0]u8 = @splat(0),
+    socket_path: mainloop.Text(108) = .{},
+    lock_path: mainloop.Text(113) = .{},
+    socket_name: mainloop.Text(32) = .{},
     listen_source: u32 = 0,
     dirty: bool = false,
     quit: bool = false,
@@ -576,10 +576,10 @@ pub const Server = struct {
         self.loop.cancel(&self.listen_source);
         if (self.listen_fd >= 0) {
             std.Io.File.close(.{ .handle = self.listen_fd, .flags = .{ .nonblocking = false } }, io);
-            std.Io.Dir.cwd().deleteFile(io, std.mem.sliceTo(&self.socket_path, 0)) catch {};
+            std.Io.Dir.cwd().deleteFile(io, self.socket_path.slice()) catch {};
         }
         if (self.lock_fd >= 0) {
-            std.Io.Dir.cwd().deleteFile(io, std.mem.sliceTo(&self.lock_path, 0)) catch {};
+            std.Io.Dir.cwd().deleteFile(io, self.lock_path.slice()) catch {};
             std.Io.File.close(.{ .handle = self.lock_fd, .flags = .{ .nonblocking = false } }, io);
         }
         self.loop.deinit();
@@ -607,11 +607,11 @@ pub const Server = struct {
         _ = registry.send(0, registry_interface.events[0], null, .{ global.name, global.interface.name, global.version });
     }
 
-    pub fn addSocketAuto(self: *Server) ![:0]const u8 {
+    pub fn addSocketAuto(self: *Server) ![]const u8 {
         const runtime = self.environ.get("XDG_RUNTIME_DIR") orelse return error.IoFailed;
         var index: u32 = 0;
         while (index < 32) : (index += 1) {
-            const name = try std.fmt.bufPrintSentinel(&self.socket_name, "wayland-{d}", .{index}, 0);
+            const name = try self.socket_name.print("wayland-{d}", .{index});
             if (self.listenOn(runtime, name)) return name else |_| {}
         }
         return error.IoFailed;
@@ -619,11 +619,11 @@ pub const Server = struct {
 
     fn listenOn(self: *Server, runtime: []const u8, name: []const u8) !void {
         const io = self.loop.io;
-        const lock = try std.fmt.bufPrintSentinel(&self.lock_path, "{s}/{s}.lock", .{ runtime, name }, 0);
+        const lock = try self.lock_path.print("{s}/{s}.lock", .{ runtime, name });
         var lock_file = try std.Io.Dir.cwd().createFile(io, lock, .{ .read = true, .truncate = false, .permissions = .fromMode(0o660) });
         errdefer lock_file.close(io);
         if (!try lock_file.tryLock(io, .exclusive)) return error.IoFailed;
-        const path = try std.fmt.bufPrintSentinel(&self.socket_path, "{s}/{s}", .{ runtime, name }, 0);
+        const path = try self.socket_path.print("{s}/{s}", .{ runtime, name });
         std.Io.Dir.cwd().deleteFile(io, path) catch {};
         const address = try std.Io.net.UnixAddress.init(path);
         const net_server = try address.listen(io, .{ .kernel_backlog = 128 });

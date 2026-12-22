@@ -2,7 +2,7 @@
 const std = @import("std");
 
 pub const Device = struct {
-    name: [256:0]u8 = @splat(0),
+    name: @import("desktop-loop").Text(255) = .{},
     current: u32,
     maximum: u32,
     priority: u8 = 0,
@@ -32,7 +32,7 @@ fn readDevice(io: std.Io, name: []const u8) !Device {
     if (maximum == 0 or current > maximum) return error.InvalidBacklight;
     const kind = attribute(io, name, "type", &buffer) catch "";
     var device = Device{ .current = current, .maximum = maximum, .priority = if (std.mem.eql(u8, kind, "firmware")) 3 else if (std.mem.eql(u8, kind, "platform")) 2 else if (std.mem.eql(u8, kind, "raw")) 1 else 0 };
-    @memcpy(device.name[0..name.len], name);
+    device.name.set(name);
     return device;
 }
 
@@ -45,13 +45,13 @@ pub fn read(io: std.Io) !Device {
         const name = entry.name;
         if (!validName(name)) continue;
         const device = readDevice(io, name) catch continue;
-        if (selected == null or device.priority > selected.?.priority or (device.priority == selected.?.priority and std.mem.order(u8, name, std.mem.sliceTo(&selected.?.name, 0)) == .lt)) selected = device;
+        if (selected == null or device.priority > selected.?.priority or (device.priority == selected.?.priority and std.mem.order(u8, name, selected.?.name.slice()) == .lt)) selected = device;
     }
     return selected orelse error.NoBacklight;
 }
 
 fn writeLevel(io: std.Io, device: Device, level: u32) !Device {
-    const name = std.mem.sliceTo(&device.name, 0);
+    const name = device.name.slice();
     var path: [4096]u8 = undefined;
     const file_path = try std.fmt.bufPrint(&path, "{s}/{s}/brightness", .{ root, name });
     var file = try std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false });

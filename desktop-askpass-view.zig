@@ -225,11 +225,9 @@ test "askpass geometry scales, wraps public text and defaults confirmation to de
     }
     var long_view = View.init(.confirm, &env.resources);
     defer long_view.deinit(allocator);
-    const long_prompt = try allocator.dupeSentinel(u8, &@as([6000]u8, @splat('x')), 0);
-    defer allocator.free(long_prompt);
-    try long_view.prepare(allocator, long_prompt, 1);
+    const long_prompt: [6000]u8 = @splat('x');
+    try long_view.prepare(allocator, &long_prompt, 1);
     try std.testing.expect(long_view.parts.items.len > 10 and long_view.prompt_height > 1000);
-    const excessive = try allocator.dupeSentinel(u8, &@as([500]u8, @splat('\n')), 0);
-    defer allocator.free(excessive);
-    try std.testing.expectError(error.PromptTooLarge, long_view.prepare(allocator, excessive, 2));
+    const excessive: [500]u8 = @splat('\n');
+    try std.testing.expectError(error.PromptTooLarge, long_view.prepare(allocator, &excessive, 2));
 }

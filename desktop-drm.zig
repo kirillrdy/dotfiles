@@ -1148,7 +1148,7 @@ pub const syncobj = struct {
         var tested: usize = 0;
         var name_buffer: [32]u8 = undefined;
         for (128..136) |minor| {
-            const path = std.fmt.bufPrintSentinel(&name_buffer, "/dev/dri/renderD{d}", .{minor}, 0) catch unreachable;
+            const path = std.fmt.bufPrint(&name_buffer, "/dev/dri/renderD{d}", .{minor}) catch unreachable;
             const device_file = std.Io.Dir.cwd().openFile(std.testing.io, path, .{ .mode = .read_write }) catch continue;
             defer device_file.close(std.testing.io);
             const device = device_file.handle;

@@ -258,7 +258,7 @@ fn isString(comptime T: type) bool {
                 .array => |array| array.child == u8,
                 else => false,
             },
-            .many, .c => p.child == u8 and p.sentinel() != null,
+            .many, .c => false,
         },
         else => false,
     };
@@ -382,10 +382,7 @@ pub const Writer = struct {
                 try w.bytes.appendSlice(w.allocator, bytes);
             }
         }.body);
-        if (comptime isString(T)) return self.string(switch (@typeInfo(T).pointer.size) {
-            .slice, .one => value,
-            .many, .c => std.mem.span(value),
-        });
+        if (comptime isString(T)) return self.string(value);
         switch (@typeInfo(T)) {
             .pointer => |p| if (p.size == .slice) return self.array(alignment(signatureOf(p.child)[0]), value, struct {
                 fn body(items: T, w: *Writer) anyerror!void {

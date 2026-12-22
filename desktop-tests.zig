@@ -237,7 +237,7 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
     const io = std.testing.io;
     const Daemon = struct {
         process: std.process.Child,
-        address: [:0]u8,
+        address: []u8,
 
         fn start() !@This() {
             var process = std.process.spawn(io, .{
@@ -248,7 +248,7 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
             var buffer: [512]u8 = undefined;
             var reader = process.stdout.?.readerStreaming(io, &buffer);
             const line = reader.interface.takeDelimiterExclusive('\n') catch return error.SkipZigTest;
-            return .{ .process = process, .address = try allocator.dupeSentinel(u8, line, 0) };
+            return .{ .process = process, .address = try allocator.dupe(u8, line) };
         }
         fn stop(self: *@This()) void {
             self.process.kill(io);
@@ -277,20 +277,20 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
     const State = struct {
         replies: usize = 0,
         failures: usize = 0,
-        failure_name: [128]u8 = @splat(0),
+        failure_name: mainloop.Text(128) = .{},
         signals: usize = 0,
-        last_text: [64]u8 = @splat(0),
+        last_text: mainloop.Text(64) = .{},
 
         fn replied(self: *@This(), reply: dbus.Reply) void {
             switch (reply) {
                 .ok => |message| {
                     self.replies += 1;
                     const value = message.read(struct { []const u8 }) catch return;
-                    @memcpy(self.last_text[0..value[0].len], value[0]);
+                    self.last_text.set(value[0]);
                 },
                 .failed => |failure| {
                     self.failures += 1;
-                    @memcpy(self.failure_name[0..failure.name.len], failure.name);
+                    self.failure_name.set(failure.name);
                 },
             }
         }
@@ -339,8 +339,8 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
             return self.s.replies == 1 and self.s.failures == 1;
         }
     }{ .s = &state });
-    try std.testing.expectEqualStrings("hello", std.mem.sliceTo(&state.last_text, 0));
-    try std.testing.expectEqualStrings("org.example.Error.Denied", std.mem.sliceTo(&state.failure_name, 0));
+    try std.testing.expectEqualStrings("hello", state.last_text.slice());
+    try std.testing.expectEqualStrings("org.example.Error.Denied", state.failure_name.slice());
 
     var silent = target;
     silent.member = "Ignore";
@@ -351,7 +351,7 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
             return self.s.failures == 2;
         }
     }{ .s = &state });
-    try std.testing.expectEqualStrings("org.freedesktop.DBus.Error.Timeout", std.mem.sliceTo(&state.failure_name, 0));
+    try std.testing.expectEqualStrings("org.freedesktop.DBus.Error.Timeout", state.failure_name.slice());
 
     const id = try client.subscribe("org.example.Owned", "org.example.Echo", "Changed", "/org/example/Object", mainloop.erase(State.signalled), &state);
     // The bus answers in order, so after this round trip the client holds the

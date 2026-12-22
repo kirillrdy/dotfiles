@@ -537,7 +537,7 @@ pub const Device = struct {
     const palm_edge_timeout_us: i64 = 200_000;
 
     fd: linux.fd_t,
-    path_buf: [64]u8 = @splat(0),
+    path: mainloop.Text(64) = .{},
     source: u32 = 0,
     context: ?*Context = null,
 
@@ -586,14 +586,9 @@ pub const Device = struct {
         hwheel_hi: i32 = 0,
     };
 
-    pub fn path(self: *const Device) []const u8 {
-        return std.mem.sliceTo(&self.path_buf, 0);
-    }
-
     pub fn probe(fd: linux.fd_t, dev_path: []const u8) Device {
         var dev: Device = .{ .fd = fd };
-        const n = @min(dev_path.len, dev.path_buf.len - 1);
-        @memcpy(dev.path_buf[0..n], dev_path[0..n]);
+        dev.path.set(dev_path);
 
         var clock_id: i32 = @intCast(@backingInt(linux.CLOCK.MONOTONIC));
         _ = linux.ioctl(fd, eviocsclockid, @intFromPtr(&clock_id));
@@ -1162,7 +1157,7 @@ pub const Context = struct {
             while (mon.receive(&buf)) |uev| {
                 if (!std.mem.eql(u8, uev.subsystem, "input")) continue;
                 if (!std.mem.startsWith(u8, uev.devname, "input/event")) continue;
-                const path = std.fmt.bufPrintSentinel(&path_buf, "/dev/{s}", .{uev.devname}, 0) catch continue;
+                const path = std.fmt.bufPrint(&path_buf, "/dev/{s}", .{uev.devname}) catch continue;
                 if (std.mem.eql(u8, uev.action, "add")) {
                     self.addDevice(path);
                 } else if (std.mem.eql(u8, uev.action, "remove")) {
@@ -1245,19 +1240,19 @@ pub const Context = struct {
         var path_buf: [64]u8 = undefined;
         while (it.next(self.io) catch null) |entry| {
             if (!std.mem.startsWith(u8, entry.name, "event")) continue;
-            const path = std.fmt.bufPrintSentinel(&path_buf, "/dev/input/{s}", .{entry.name}, 0) catch continue;
+            const path = std.fmt.bufPrint(&path_buf, "/dev/input/{s}", .{entry.name}) catch continue;
             self.addDevice(path);
         }
     }
 
     fn indexOfPath(self: *const Context, path: []const u8) ?usize {
         for (self.devices.items, 0..) |dev, index| {
-            if (std.mem.eql(u8, dev.path(), path)) return index;
+            if (std.mem.eql(u8, dev.path.slice(), path)) return index;
         }
         return null;
     }
 
-    fn addDevice(self: *Context, path: [:0]const u8) void {
+    fn addDevice(self: *Context, path: []const u8) void {
         if (self.suspended or self.indexOfPath(path) != null) return;
         const fd = self.drm.openRestricted(path) orelse return;
         const probed = Device.probe(fd, path);

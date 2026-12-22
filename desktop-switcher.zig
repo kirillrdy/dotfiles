@@ -8,9 +8,9 @@ const raster = @import("desktop-raster.zig");
 const fonts = @import("desktop-text.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 pub const Item = struct {
-    id: [256:0]u8 = @splat(0),
-    app_id: [256:0]u8 = @splat(0),
-    title: [256:0]u8 = @splat(0),
+    id: mainloop.Text(256) = .{},
+    app_id: mainloop.Text(256) = .{},
+    title: mainloop.Text(256) = .{},
     selected: bool = false,
     width: u32 = 0,
     height: u32 = 0,
@@ -160,7 +160,7 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
     if (same_items) for (self.displayed.items[0..self.displayed.len], apps.items[0..apps.len]) |old_group, new_group| {
         const old = &self.latest.items[old_group.index];
         const new = &snapshot.items[new_group.index];
-        if (!std.mem.eql(u8, &old.app_id, &new.app_id) or !std.mem.eql(u8, &old.title, &new.title)) {
+        if (!std.mem.eql(u8, old.app_id.slice(), new.app_id.slice()) or !std.mem.eql(u8, old.title.slice(), new.title.slice())) {
             same_items = false;
             break;
         }
@@ -189,10 +189,10 @@ fn loadAssets(self: *Switcher, allocator: std.mem.Allocator, snapshot: *const Sn
     clearAssets(self, allocator);
     for (apps.items[0..apps.len], 0..) |group, i| {
         const item = &snapshot.items[group.index];
-        const id = std.fmt.allocPrint(allocator, "{s}.desktop", .{std.mem.sliceTo(&item.app_id, 0)}) catch |err| oom(err);
+        const id = std.fmt.allocPrint(allocator, "{s}.desktop", .{item.app_id.slice()}) catch |err| oom(err);
         defer allocator.free(id);
         const info = @import("desktop-appinfo.zig").lookup(self.resources, id);
-        const name: []const u8 = if (info) |value| value.name else std.mem.sliceTo(&item.title, 0);
+        const name: []const u8 = if (info) |value| value.name else item.title.slice();
         self.labels[i] = allocator.dupe(u8, name) catch |err| oom(err);
         self.label_masks[i] = makeLabel(self, allocator, self.labels[i].?, self.icon_size + 19, scale) catch null;
         const icon = if (info) |value| value.icon else null;
@@ -283,7 +283,7 @@ fn showPreviews(self: *Switcher) !void {
     self.preview_height = @min(256, @max(48, screen_height - panel_y - 26 - 16 - 6 - 19));
     var hash = std.hash.Wyhash.init(items.len);
     for (items.items[0..items.len]) |idx| {
-        const title = std.mem.sliceTo(&self.latest.items[idx].title, 0);
+        const title = self.latest.items[idx].title.slice();
         hash.update(title);
         hash.update(&.{0});
     }
@@ -291,7 +291,7 @@ fn showPreviews(self: *Switcher) !void {
     const scale = output.scale;
     if (self.preview_hash != digest or self.preview_mask_width != self.preview_width + 4 or self.preview_mask_scale != scale) {
         clearPreviewLabels(self, allocator);
-        for (items.items[0..items.len], 0..) |idx, i| self.preview_masks[i] = makeLabel(self, allocator, std.mem.sliceTo(&self.latest.items[idx].title, 0), self.preview_width + 4, scale) catch null;
+        for (items.items[0..items.len], 0..) |idx, i| self.preview_masks[i] = makeLabel(self, allocator, self.latest.items[idx].title.slice(), self.preview_width + 4, scale) catch null;
         self.preview_hash = digest;
         self.preview_mask_width = self.preview_width + 4;
         self.preview_mask_scale = scale;
@@ -328,12 +328,12 @@ fn drawPreviews(self: *Switcher, buffer: native.Pixels) void {
         const x0: i32 = @intFromFloat(@round(fit.x * s));
         const y0: i32 = @intFromFloat(@round(fit.y * s));
         raster.fill(buffer, .{ .x = x0, .y = y0, .width = @intFromFloat(@round((fit.x + fit.width) * s) - @as(f64, @floatFromInt(x0))), .height = @intFromFloat(@round((fit.y + fit.height) * s) - @as(f64, @floatFromInt(y0))) }, 0, .source);
-        previews[count] = compositor.Preview.init(std.mem.sliceTo(&item.id, 0), .{ fit.x, fit.y, fit.width, fit.height, fit.x, fit.y, fit.width, fit.height, 1 }) orelse continue;
+        previews[count] = compositor.Preview.init(item.id.slice(), .{ fit.x, fit.y, fit.width, fit.height, fit.x, fit.y, fit.width, fit.height, 1 }) orelse continue;
         count += 1;
     }
 }
 fn previewRect(item: *const Item, x: f64, width: i32, height: i32) ?raster.Rect {
-    if (item.width == 0 or item.height == 0 or item.id[0] == 0) return null;
+    if (item.width == 0 or item.height == 0 or item.id.len == 0) return null;
     const iw: f64 = @floatFromInt(item.width);
     const ih: f64 = @floatFromInt(item.height);
     const ratio = @min(@as(f64, @floatFromInt(width)) / iw, @as(f64, @floatFromInt(height)) / ih);
@@ -342,8 +342,8 @@ fn previewRect(item: *const Item, x: f64, width: i32, height: i32) ?raster.Rect 
     return .{ .x = x + 6 + (@as(f64, @floatFromInt(width + 4)) - w) / 2, .y = 19 + (@as(f64, @floatFromInt(height + 4)) - h) / 2, .width = w, .height = h };
 }
 fn sameApp(left: *const Item, right: *const Item) bool {
-    if (left.app_id[0] != 0) return std.mem.eql(u8, std.mem.sliceTo(&left.app_id, 0), std.mem.sliceTo(&right.app_id, 0));
-    return left.id[0] != 0 and std.mem.eql(u8, &left.id, &right.id);
+    if (left.app_id.len != 0) return std.mem.eql(u8, left.app_id.slice(), right.app_id.slice());
+    return left.id.len != 0 and std.mem.eql(u8, left.id.slice(), right.id.slice());
 }
 fn selected(snapshot: *const Snapshot) ?*const Item {
     for (snapshot.items[0..snapshot.len]) |*item| if (item.selected) return item;
@@ -368,8 +368,8 @@ fn applications(snapshot: *const Snapshot) AppList {
 }
 test "application grouping counts windows without merging missing app IDs" {
     var snapshot: Snapshot = .{ .len = 4, .visible = true };
-    @memcpy(snapshot.items[0].app_id[0..7], "Browser");
-    @memcpy(snapshot.items[1].app_id[0..7], "Browser");
+    snapshot.items[0].app_id.set("Browser");
+    snapshot.items[1].app_id.set("Browser");
     snapshot.items[1].selected = true;
     const grouped = applications(&snapshot);
     try std.testing.expectEqual(@as(usize, 3), grouped.len);
@@ -386,10 +386,10 @@ test "integration: native switcher preserves its role and icons across selection
     var switcher: Switcher = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = &env.map, .loop = &env.loop, .resources = &env.resources };
     defer release(&switcher);
     var snapshot: Snapshot = .{ .len = 3, .visible = true };
-    @memcpy(snapshot.items[0].title[0..5], "First");
-    @memcpy(snapshot.items[1].title[0..6], "Second");
-    @memcpy(snapshot.items[1].app_id[0..7], "Browser");
-    @memcpy(snapshot.items[2].app_id[0..7], "Browser");
+    snapshot.items[0].title.set("First");
+    snapshot.items[1].title.set("Second");
+    snapshot.items[1].app_id.set("Browser");
+    snapshot.items[2].app_id.set("Browser");
     snapshot.items[0].selected = true;
     try present(&switcher, &snapshot);
     probe.pump(&env.loop);
@@ -433,7 +433,7 @@ test "integration: native switcher preserves its role and icons across selection
     try std.testing.expectEqual(preview_role, switcher.preview_window.?.role);
     try std.testing.expect(!switcher.latest.items[switcher.previews.items[0]].selected and switcher.latest.items[switcher.previews.items[1]].selected);
     try std.testing.expectEqual(original_proxy, switcher.window.?.proxy);
-    const output_name = std.mem.sliceTo(&switcher.monitor.?.label, 0);
+    const output_name = switcher.monitor.?.label.slice();
     const scale = struct {
         fn set(name: []const u8, value: []const u8) !void {
             var child = try std.process.spawn(std.testing.io, .{ .argv = &.{ "wlr-randr", "--output", name, "--scale", value }, .stdin = .ignore, .stdout = .ignore, .stderr = .inherit });

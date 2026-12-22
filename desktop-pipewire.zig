@@ -383,7 +383,7 @@ pub const Reader = struct {
             else => error.Protocol,
         };
     }
-    pub fn string(self: *Reader) !?[:0]const u8 {
+    pub fn string(self: *Reader) !?[]const u8 {
         const whole = try self.raw();
         const kind = get(whole[4..8]);
         if (kind == spa.SPA_TYPE_None) return null;
@@ -391,7 +391,7 @@ pub const Reader = struct {
         if (kind != spa.SPA_TYPE_String or body.len == 0 or body[body.len - 1] != 0) return error.Protocol;
         const text = body[0 .. body.len - 1];
         if (std.mem.indexOfScalar(u8, text, 0) != null) return error.Protocol;
-        return body[0 .. body.len - 1 :0];
+        return text;
     }
     pub fn dict(self: *Reader) !Dict {
         var inner = try Reader.init(try self.raw());
@@ -404,7 +404,7 @@ pub const Reader = struct {
 pub const Dict = struct {
     reader: Reader,
     count: u32,
-    pub fn next(self: *Dict) !?struct { key: [:0]const u8, value: ?[:0]const u8 } {
+    pub fn next(self: *Dict) !?struct { key: []const u8, value: ?[]const u8 } {
         if (self.count == 0) return null;
         self.count -= 1;
         const key = try self.reader.string() orelse return error.Protocol;

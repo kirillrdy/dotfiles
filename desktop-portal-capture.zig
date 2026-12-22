@@ -39,7 +39,7 @@ pub const Capture = struct {
         self.clearFrame();
         if (!self.client.hasCapture()) return error.NoScreencopy;
         const target = for (self.client.outputs.items) |item| {
-            if (std.mem.eql(u8, std.mem.sliceTo(&item.label, 0), name)) break item;
+            if (std.mem.eql(u8, item.label.slice(), name)) break item;
         } else return error.OutputUnavailable;
         self.frame = .{ .io = self.client.io, .shm = self.client.shm.?, .owner = self };
         try self.frame.?.start(self.client, target.proxy, cursor);
@@ -131,7 +131,7 @@ pub const Picker = struct {
         if (!surface.client.hasCapture()) return error.CaptureUnavailable;
         for (surface.client.outputs.items) |item| {
             if (item.width() <= 0 or item.height() <= 0) continue;
-            const name = std.mem.sliceTo(&item.label, 0);
+            const name = item.label.slice();
             if (name.len != 0) try choices.append(allocator, .{ .id = name, .label = name });
         }
         if (choices.items.len == 0) return error.CaptureUnavailable;
@@ -213,7 +213,7 @@ pub const Picker = struct {
         self.ui.window.hide();
         if (accepted) if (self.ui.get(self.output).selectedId()) |name| {
             if (self.ui.window.surface) |surface| for (surface.client.outputs.items) |output| {
-                if (!std.mem.eql(u8, std.mem.sliceTo(&output.label, 0), name)) continue;
+                if (!std.mem.eql(u8, output.label.slice(), name)) continue;
                 if (output.width() <= 0 or output.height() <= 0) break;
                 const area = if (self.area) |id| self.ui.get(id).checked else false;
                 self.callback(self.data, .{ .name = name, .width = output.width(), .height = output.height() }, area);

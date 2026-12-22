@@ -75,7 +75,7 @@ const Timestamp = struct {
 fn parse(comptime T: type, allocator: std.mem.Allocator, text: []const u8) !std.json.Parsed(T) {
     return std.json.parseFromSlice(T, allocator, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
 }
-fn localTime(allocator: std.mem.Allocator, zone: *const Zone, unix_time: i64, comptime format: [:0]const u8) ![]const u8 {
+fn localTime(allocator: std.mem.Allocator, zone: *const Zone, unix_time: i64, format: []const u8) ![]const u8 {
     const value = try @import("desktop-datetime.zig").DateTime.fromUnix(zone, unix_time);
     var buffer: [128]u8 = undefined;
     return allocator.dupe(u8, try value.format(&buffer, format));

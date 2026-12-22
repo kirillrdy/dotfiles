@@ -22,14 +22,14 @@ pub const ShmBuffer = struct {
     }
 };
 
-pub fn shmBuffer(io: std.Io, shm: wl.wl_shm, name: [*:0]const u8, width: u32, height: u32, format: u32) !ShmBuffer {
-    return shmBufferLayout(io, shm, name, @as(usize, width) * height * 4, width, height, width * 4, format);
+pub fn shmBuffer(io: std.Io, shm: wl.wl_shm, width: u32, height: u32, format: u32) !ShmBuffer {
+    return shmBufferLayout(io, shm, @as(usize, width) * height * 4, width, height, width * 4, format);
 }
 
-pub fn shmBufferLayout(io: std.Io, shm: wl.wl_shm, name: [*:0]const u8, size: usize, width: u32, height: u32, stride: u32, format: u32) !ShmBuffer {
+pub fn shmBufferLayout(io: std.Io, shm: wl.wl_shm, size: usize, width: u32, height: u32, stride: u32, format: u32) !ShmBuffer {
     if (width == 0 or height == 0 or width > 16384 or height > 16384) return error.SharedMemory;
     if (size < @as(usize, stride) * height or size > std.math.maxInt(i32)) return error.SharedMemory;
-    const fd_rc = linux.memfd_create(name, linux.MFD.CLOEXEC);
+    const fd_rc = linux.memfd_create("desktop-surface", linux.MFD.CLOEXEC);
     if (linux.errno(fd_rc) != .SUCCESS) return error.SharedMemory;
     const fd: linux.fd_t = @intCast(fd_rc);
     defer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
@@ -309,7 +309,7 @@ pub const Output = struct {
     logical_height: i32 = 0,
     x: i32 = 0,
     y: i32 = 0,
-    label: [64:0]u8 = @splat(0),
+    label: mainloop.Text(64) = .{},
     transform: i32 = 0,
     announced: bool = false,
 
@@ -356,7 +356,7 @@ pub const Output = struct {
             },
             .done => self.changed(),
             .scale => |value| self.scale = @intCast(std.math.clamp(value.factor, 1, 8)),
-            .name => |value| self.setName(value.name),
+            .name => |value| self.label.set(value.name),
             .description => {},
         }
     }
@@ -371,14 +371,9 @@ pub const Output = struct {
                 self.logical_height = value.height;
             },
             .done => self.changed(),
-            .name => |value| self.setName(value.name),
+            .name => |value| self.label.set(value.name),
             .description => {},
         }
-    }
-    fn setName(self: *Output, bytes: []const u8) void {
-        if (bytes.len >= self.label.len) return;
-        @memset(&self.label, 0);
-        @memcpy(self.label[0..bytes.len], bytes);
     }
 };
 
@@ -394,7 +389,7 @@ const Buffer = struct {
     fn create(owner: *Surface, width: u32, height: u32) !*Buffer {
         const allocator = owner.client.allocator;
         _ = try bufferSize(width, height);
-        const shm = try shmBuffer(owner.client.io, owner.client.shm.?, "desktop-surface", width, height, wl.wl_shm.Format.argb8888);
+        const shm = try shmBuffer(owner.client.io, owner.client.shm.?, width, height, wl.wl_shm.Format.argb8888);
         errdefer {
             shm.buffer.destroy();
             shm.unmap();

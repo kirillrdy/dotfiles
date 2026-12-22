@@ -98,9 +98,9 @@ pub const Session = struct {
         if (!setPath(&self.path_buffer, &self.path_len, text) or std.mem.eql(u8, text, "/")) return error.NoSession;
     }
 
-    pub fn takeDevice(self: *Session, node: [*:0]const u8) !Device {
+    pub fn takeDevice(self: *Session, node: []const u8) !Device {
         var info: linux.Statx = undefined;
-        if (linux.errno(linux.statx(linux.AT.FDCWD, node, 0, .{ .TYPE = true }, &info)) != .SUCCESS) return error.NoDevice;
+        if (linux.errno(linux.statx(linux.AT.FDCWD, &try std.posix.toPosixPath(node), 0, .{ .TYPE = true }, &info)) != .SUCCESS) return error.NoDevice;
         const major = info.rdev_major;
         const minor = info.rdev_minor;
         const reply = try self.connection.callBlocking(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.login1.Session", .member = "TakeDevice" }, .{ major, minor }, 5000);

@@ -335,17 +335,16 @@ fn announceSession(allocator: std.mem.Allocator, environ: *const std.process.Env
     const length: linux.socklen_t = @intCast(@offsetOf(linux.sockaddr.un, "path") + socket_path.len);
     if (linux.errno(linux.sendto(fd, message, message.len, 0, @ptrCast(&address), length)) != .SUCCESS) return error.NotifyFailed;
 }
-fn runOpen(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const [:0]const u8) !u8 {
+fn runOpen(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
     if (args.len != 1 or args[0].len == 0) return 1;
-    const target: []const u8 = args[0];
+    const target = args[0];
     const is_uri = std.mem.indexOfScalar(u8, target, ':') != null and target[0] != '/' and target[0] != '.';
-    var real_path: ?[:0]u8 = null;
-    defer if (real_path) |path| allocator.free(path);
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
     var file_uri: ?[]u8 = null;
     defer if (file_uri) |owned| allocator.free(owned);
     const uri = if (is_uri) target else blk: {
-        real_path = std.Io.Dir.cwd().realPathFileAlloc(io, target, allocator) catch if (target[0] == '/') null else return 1;
-        file_uri = @import("desktop-paths.zig").fileUri(allocator, real_path orelse target) catch return 1;
+        const path = if (std.Io.Dir.cwd().realPathFile(io, target, &buffer)) |len| buffer[0..len] else |_| if (target[0] == '/') target else return 1;
+        file_uri = @import("desktop-paths.zig").fileUri(allocator, path) catch return 1;
         break :blk file_uri.?;
     };
     @import("desktop-appinfo.zig").launchDefaultForUri(environ, allocator, resources, loop, uri) catch return 1;

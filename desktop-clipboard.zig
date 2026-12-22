@@ -347,7 +347,7 @@ const CliSource = struct {
     }
 };
 
-pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const [:0]const u8) !u8 {
+pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const []const u8) !u8 {
     var foreground = false;
     var primary = false;
     var clear = false;
@@ -477,7 +477,7 @@ const PasteDevice = struct {
     }
 };
 
-pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const [:0]const u8) !u8 {
+pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const []const u8) !u8 {
     var primary = false;
     var no_newline = false;
     var list_types = false;

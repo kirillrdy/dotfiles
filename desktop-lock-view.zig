@@ -56,6 +56,8 @@ fn promptTop(height: f64) f64 {
     return @max(0, @min(@floor(height / 3), height - block - 16));
 }
 
+const Text = @import("desktop-loop").Text(64);
+
 pub const View = struct {
     allocator: std.mem.Allocator,
     resources: *Resources,
@@ -63,8 +65,8 @@ pub const View = struct {
     backdrop: ?raster.Image = null,
     avatar: ?raster.Image = null,
     name: []u8,
-    time: [32:0]u8 = @splat(0),
-    date: [96:0]u8 = @splat(0),
+    time: Text = .{},
+    date: Text = .{},
     masks: [label_count]?text.Mask = @splat(null),
     scale: u32 = 0,
 
@@ -101,12 +103,10 @@ pub const View = struct {
         const now = DateTime.now(self.resources.io, self.resources.localZone()) catch return false;
         var changed = false;
         var scratch: [64]u8 = undefined;
-        for ([_]struct { buffer: []u8, format: []const u8 }{ .{ .buffer = &self.time, .format = "%H:%M" }, .{ .buffer = &self.date, .format = "%A %B %-d" } }) |entry| {
-            const formatted = now.format(&scratch, entry.format) catch continue;
-            if (formatted.len >= entry.buffer.len) continue;
-            if (std.mem.eql(u8, std.mem.sliceTo(entry.buffer, 0), formatted)) continue;
-            @memset(entry.buffer, 0);
-            @memcpy(entry.buffer[0..formatted.len], formatted);
+        for ([_]*Text{ &self.time, &self.date }, [_][]const u8{ "%H:%M", "%A %B %-d" }) |label, format| {
+            const formatted = now.format(&scratch, format) catch continue;
+            if (std.mem.eql(u8, label.slice(), formatted)) continue;
+            label.set(formatted);
             changed = true;
         }
         if (changed and self.scale != 0) {
@@ -131,8 +131,8 @@ pub const View = struct {
             if (slot.* != null) continue;
             const label: Label = @fromBackingInt(@intCast(i));
             const value: []const u8 = switch (label) {
-                .time => std.mem.sliceTo(&self.time, 0),
-                .date => std.mem.sliceTo(&self.date, 0),
+                .time => self.time.slice(),
+                .date => self.date.slice(),
                 .hint => "Click or press a key to unlock",
                 .name => self.name,
                 .placeholder => "Password",

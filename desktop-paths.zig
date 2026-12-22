@@ -283,7 +283,7 @@ pub fn setupDataDirs(environ: *std.process.Environ.Map, allocator: std.mem.Alloc
                 } else try unique.append(allocator, path);
             }
         }
-        const dirs = try std.mem.joinZ(allocator, ":", unique.items);
+        const dirs = try std.mem.join(allocator, ":", unique.items);
         defer allocator.free(dirs);
         try environ.put("XDG_DATA_DIRS", dirs);
     }

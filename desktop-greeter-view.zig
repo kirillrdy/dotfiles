@@ -1,6 +1,7 @@
 //! Pixel-perfect GDM login screen renderer, layout, and hit testing.
 //! No password bytes enter this view; it only receives a character count.
 const std = @import("std");
+const Text = @import("desktop-loop").Text;
 const testing = @import("desktop-testing.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
@@ -204,11 +205,10 @@ pub const View = struct {
     resources: *Resources,
     renderer: text.Renderer,
     users: []CachedUser = &.{},
-    clock_text: [64:0]u8 = @splat(0),
+    clock_text: Text(64) = .{},
     masks: [static_label_count]?text.Mask = @splat(null),
     power_icon: ?raster.Image = null,
-    custom_text_buf: [256:0]u8 = @splat(0),
-    custom_text_len: usize = 0,
+    custom_text: Text(256) = .{},
     custom_entry_mask: ?text.Mask = null,
     custom_title_mask: ?text.Mask = null,
     scale: u32 = 0,
@@ -255,17 +255,15 @@ pub const View = struct {
         self.custom_entry_mask = null;
         if (self.custom_title_mask) |mask| mask.deinit(self.allocator);
         self.custom_title_mask = null;
-        self.custom_text_len = 0;
+        self.custom_text.len = 0;
     }
 
     pub fn tick(self: *View) bool {
         const now = DateTime.now(self.resources.io, self.resources.localZone()) catch return false;
         var scratch: [64]u8 = undefined;
         const formatted = now.format(&scratch, "%a %b %-d %H:%M") catch return false;
-        if (formatted.len >= self.clock_text.len) return false;
-        if (std.mem.eql(u8, std.mem.sliceTo(&self.clock_text, 0), formatted)) return false;
-        @memset(&self.clock_text, 0);
-        @memcpy(self.clock_text[0..formatted.len], formatted);
+        if (std.mem.eql(u8, self.clock_text.slice(), formatted)) return false;
+        self.clock_text.set(formatted);
         if (self.scale != 0) {
             if (self.masks[@backingInt(StaticLabel.clock)]) |mask| mask.deinit(self.allocator);
             self.masks[@backingInt(StaticLabel.clock)] = null;
@@ -293,7 +291,7 @@ pub const View = struct {
             if (slot.* != null) continue;
             const label: StaticLabel = @fromBackingInt(@intCast(i));
             const value: []const u8 = switch (label) {
-                .clock => std.mem.sliceTo(&self.clock_text, 0),
+                .clock => self.clock_text.slice(),
                 .not_listed => "Not listed?",
                 .username_title => "Username",
                 .username_placeholder => "Username",
@@ -330,17 +328,15 @@ pub const View = struct {
 
     pub fn paint(self: *View, target: raster.Buffer, scale: u32, frame: Frame) void {
         self.prepare(scale) catch {};
-        const clamped = frame.username_text[0..@min(frame.username_text.len, self.custom_text_buf.len)];
-        if (clamped.len != self.custom_text_len or !std.mem.eql(u8, self.custom_text_buf[0..self.custom_text_len], clamped)) {
+        const clamped = frame.username_text[0..@min(frame.username_text.len, self.custom_text.buffer.len)];
+        if (!std.mem.eql(u8, self.custom_text.slice(), clamped)) {
             if (self.custom_entry_mask) |mask| mask.deinit(self.allocator);
             if (self.custom_title_mask) |mask| mask.deinit(self.allocator);
             self.custom_entry_mask = null;
             self.custom_title_mask = null;
-            @memset(&self.custom_text_buf, 0);
-            @memcpy(self.custom_text_buf[0..clamped.len], clamped);
-            self.custom_text_len = clamped.len;
+            self.custom_text.set(clamped);
             if (clamped.len != 0 and self.scale != 0) {
-                const slice: []const u8 = self.custom_text_buf[0..clamped.len];
+                const slice = self.custom_text.slice();
                 self.custom_entry_mask = login.label(self.allocator, &self.renderer, slice, 400, 14.667, self.scale);
                 self.custom_title_mask = login.label(self.allocator, &self.renderer, slice, 800, 20, self.scale);
             }
@@ -467,7 +463,7 @@ pub const View = struct {
 
         const content = raster.Color.rgb(0xffffff, if (busy) 0.5 else 1.0);
         if (frame.stage == .username) {
-            if (self.custom_text_len == 0) {
+            if (self.custom_text.len == 0) {
                 const ph = self.masks[@backingInt(StaticLabel.username_placeholder)];
                 if (ph) |m| m.paint(canvas, entry.x + 16, @round(center_y - self.maskExtent(ph)[1] / 2), raster.Color.rgb(0xffffff, 0.5));
             } else if (self.custom_entry_mask) |m| {
@@ -485,7 +481,7 @@ pub const View = struct {
         if (busy) {
             login.paintSpinner(canvas, sx, center_y, frame.spin);
         } else {
-            const can_submit = if (frame.stage == .username) self.custom_text_len > 0 else frame.typed > 0;
+            const can_submit = if (frame.stage == .username) self.custom_text.len > 0 else frame.typed > 0;
             const sub_alpha: f64 = if (!can_submit) 0.05 else if (frame.hover == .submit) 0.20 else 0.12;
             canvas.draw(&.{submit.shape(button_size / 2)}, raster.Color.rgb(0xffffff, sub_alpha));
             const arrow = [_]raster.Shape{

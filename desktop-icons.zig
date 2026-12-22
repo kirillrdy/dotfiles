@@ -342,11 +342,12 @@ fn symbolicPng(allocator: std.mem.Allocator, io: std.Io, path: []const u8, size:
 
 const Fixture = struct {
     tmp: std.testing.TmpDir,
-    root: [:0]u8,
+    root: []u8,
     fn init() !Fixture {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
-        return .{ .tmp = tmp, .root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator) };
+        var buffer: [std.fs.max_path_bytes]u8 = undefined;
+        return .{ .tmp = tmp, .root = try std.testing.allocator.dupe(u8, buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)]) };
     }
     fn deinit(self: *Fixture) void {
         std.testing.allocator.free(self.root);

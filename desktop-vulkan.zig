@@ -1596,7 +1596,7 @@ test "integration: Vulkan draws into scanout buffers on every GPU" {
     var tested: usize = 0;
     var name_buffer: [32]u8 = undefined;
     for (128..136) |minor| {
-        const path = std.fmt.bufPrintSentinel(&name_buffer, "/dev/dri/renderD{d}", .{minor}, 0) catch unreachable;
+        const path = std.fmt.bufPrint(&name_buffer, "/dev/dri/renderD{d}", .{minor}) catch unreachable;
         const device = std.Io.Dir.cwd().openFile(std.testing.io, path, .{ .mode = .read_write }) catch continue;
         defer device.close(std.testing.io);
         const fd = device.handle;
@@ -1649,7 +1649,7 @@ test "integration: displays take the scanout buffers Vulkan allocates" {
     var tested: usize = 0;
     var name_buffer: [32]u8 = undefined;
     for (0..8) |minor| {
-        const path = std.fmt.bufPrintSentinel(&name_buffer, "/dev/dri/card{d}", .{minor}, 0) catch unreachable;
+        const path = std.fmt.bufPrint(&name_buffer, "/dev/dri/card{d}", .{minor}) catch unreachable;
         const device = std.Io.Dir.cwd().openFile(std.testing.io, path, .{ .mode = .read_write }) catch continue;
         defer device.close(std.testing.io);
         const fd = device.handle;

@@ -17,36 +17,34 @@ pub const User = struct {
 
     const Field = struct { start: u16, len: u16 };
 
-    fn field(self: *const User, index: usize) [:0]const u8 {
+    fn field(self: *const User, index: usize) []const u8 {
         const f = self.fields[index];
-        return self.line[f.start .. f.start + f.len :0];
+        return self.line[f.start .. f.start + f.len];
     }
-    pub fn name(self: *const User) [:0]const u8 {
+    pub fn name(self: *const User) []const u8 {
         return self.field(0);
     }
     pub fn fullName(self: *const User) []const u8 {
         return std.mem.sliceTo(self.field(4), ',');
     }
-    pub fn home(self: *const User) [:0]const u8 {
+    pub fn home(self: *const User) []const u8 {
         return self.field(5);
     }
-    pub fn shell(self: *const User) [:0]const u8 {
+    pub fn shell(self: *const User) []const u8 {
         return self.field(6);
     }
 
     pub fn parse(text: []const u8) ?User {
-        if (text.len == 0 or text.len >= @sizeOf(@FieldType(User, "line")) or text[0] == '#') return null;
+        if (text.len == 0 or text.len > @sizeOf(@FieldType(User, "line")) or text[0] == '#') return null;
         if (text[0] == '+' or text[0] == '-') return null;
         if (std.mem.indexOfScalar(u8, text, 0) != null) return null;
         var user: User = .{};
         @memcpy(user.line[0..text.len], text);
-        user.line[text.len] = 0;
         var start: usize = 0;
         for (&user.fields, 0..) |*slot, index| {
             const end = if (index == 6) text.len else std.mem.indexOfScalarPos(u8, text, start, ':') orelse return null;
             if (index == 6 and std.mem.indexOfScalarPos(u8, text, start, ':') != null) return null;
             slot.* = .{ .start = @intCast(start), .len = @intCast(end - start) };
-            user.line[end] = 0;
             start = end + 1;
         }
         if (user.fields[0].len == 0) return null;

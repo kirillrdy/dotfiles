@@ -1143,7 +1143,7 @@ const Windows = struct {
         while (index < self.windows.items.len) {
             const window = self.windows.items[index];
             const open = for (snapshot.windows.items) |placed| {
-                if (std.mem.eql(u8, placed.identifier(), window.id)) break true;
+                if (std.mem.eql(u8, placed.id.slice(), window.id)) break true;
             } else false;
             if (open) {
                 index += 1;
@@ -1154,11 +1154,11 @@ const Windows = struct {
             }
         }
         for (snapshot.windows.items, 0..) |*placed, stacking| {
-            const known = self.find(placed.identifier());
+            const known = self.find(placed.id.slice());
             const window = known orelse created: {
                 const window = self.allocator.create(Window) catch |err| oom(err);
                 window.* = .{ .windows = self };
-                window.id = self.allocator.dupe(u8, placed.identifier()) catch {
+                window.id = self.allocator.dupe(u8, placed.id.slice()) catch {
                     self.allocator.destroy(window);
                     return false;
                 };
@@ -1169,12 +1169,12 @@ const Windows = struct {
                 dirty = true;
                 break :created window;
             };
-            if (!std.mem.eql(u8, window.title, placed.name())) {
-                setString(self.allocator, &window.title, placed.name());
+            if (!std.mem.eql(u8, window.title, placed.title.slice())) {
+                setString(self.allocator, &window.title, placed.title.slice());
                 dirty = true;
             }
-            if (!std.mem.eql(u8, window.app_id, placed.appId()) or known == null) {
-                setString(self.allocator, &window.app_id, placed.appId());
+            if (!std.mem.eql(u8, window.app_id, placed.app_id.slice()) or known == null) {
+                setString(self.allocator, &window.app_id, placed.app_id.slice());
                 if (window.icon) |icon| self.allocator.free(icon.pixels);
                 window.icon = null;
                 var filename: [1024]u8 = undefined;
@@ -1215,8 +1215,8 @@ test "overview snapshots add, rename and remove windows and track stacking witho
     const placed = struct {
         fn window(id: []const u8, title: []const u8) Desk.Window {
             var value: Desk.Window = .{ .workspace = 0, .x = 0, .y = 32, .width = 800, .height = 600 };
-            value.setText(.id, id);
-            value.setText(.title, title);
+            value.id.set(id);
+            value.title.set(title);
             return value;
         }
     };

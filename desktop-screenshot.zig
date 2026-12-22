@@ -120,7 +120,7 @@ pub const FrameCapture = struct {
                     return;
                 }
                 self.stride = stride;
-                const shm = native.shmBufferLayout(self.io, self.shm, "desktop-screenshot", @as(usize, @max(stride, self.width * 4)) * self.height, self.width, self.height, stride, self.format) catch {
+                const shm = native.shmBufferLayout(self.io, self.shm, @as(usize, @max(stride, self.width * 4)) * self.height, self.width, self.height, stride, self.format) catch {
                     self.failed = true;
                     return;
                 };
@@ -194,7 +194,7 @@ pub const SelectionOverlay = struct {
     };
     pub const Result = struct {
         rect: Rect,
-        output_name: [64:0]u8,
+        output_name: mainloop.Text(64),
         width: i32 = 0,
         height: i32 = 0,
     };
@@ -354,7 +354,7 @@ pub const SelectionOverlay = struct {
     }
     fn added(self: *SelectionOverlay, output: *native.Output) void {
         if (self.done) return;
-        if (self.options.requested) |name| if (!std.mem.eql(u8, name, std.mem.sliceTo(&output.label, 0))) return;
+        if (self.options.requested) |name| if (!std.mem.eql(u8, name, output.label.slice())) return;
         const layer = Layer.create(self, output) catch |err| {
             std.log.err("screenshot selection: {s}", .{@errorName(err)});
             self.finish();
@@ -474,7 +474,7 @@ pub const Service = struct {
         self.selection = null;
         const chosen = result orelse return;
         self.selected = chosen;
-        self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, std.mem.sliceTo(&chosen.output_name, 0), true, mainloop.erase(captured), self) catch |err| {
+        self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, chosen.output_name.slice(), true, mainloop.erase(captured), self) catch |err| {
             std.log.err("screenshot capture: {s}", .{@errorName(err)});
             self.selected = null;
             return;

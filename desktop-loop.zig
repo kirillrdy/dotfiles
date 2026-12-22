@@ -21,6 +21,27 @@ pub fn oom(_: error{OutOfMemory}) noreturn {
     @panic("out of memory");
 }
 
+/// A string stored inline; values longer than `capacity` bytes are cut at a character.
+pub fn Text(comptime capacity: usize) type {
+    return struct {
+        buffer: [capacity]u8 = undefined,
+        len: usize = 0,
+
+        pub fn slice(self: *const @This()) []const u8 {
+            return self.buffer[0..self.len];
+        }
+        pub fn set(self: *@This(), value: []const u8) void {
+            self.len = @min(value.len, capacity);
+            while (self.len < value.len and self.len > 0 and value[self.len] & 0xc0 == 0x80) self.len -= 1;
+            @memcpy(self.buffer[0..self.len], value[0..self.len]);
+        }
+        pub fn print(self: *@This(), comptime format: []const u8, args: anytype) ![]const u8 {
+            self.len = (try std.fmt.bufPrint(&self.buffer, format, args)).len;
+            return self.slice();
+        }
+    };
+}
+
 const Thunk = *const fn (data: ?*anyopaque, source: *Source, conditions: u32) bool;
 
 const FdWatcher = struct {

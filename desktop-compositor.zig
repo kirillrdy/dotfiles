@@ -1394,7 +1394,7 @@ const Layer = struct {
         const ox: f64 = @floatFromInt(self.rect.x - self.output.x);
         const oy: f64 = @floatFromInt(self.rect.y - self.output.y);
         for (self.previews.items) |preview| {
-            const toplevel = comp.findWindow(preview.id[0..preview.id_len]) orelse continue;
+            const toplevel = comp.findWindow(preview.id.slice()) orelse continue;
             const v = preview.values;
             const dest_x = (ox + v[0]) * s;
             const dest_y = (oy + v[1]) * s;
@@ -1456,8 +1456,7 @@ const Layer = struct {
 
 pub const Output = struct {
     comp: *Compositor,
-    name_buffer: [16]u8 = undefined,
-    name_len: usize = 0,
+    label: mainloop.Text(16) = .{},
     x: i32 = 0,
     y: i32 = 0,
     width: u32,
@@ -1497,7 +1496,7 @@ pub const Output = struct {
         errdefer comp.allocator.destroy(self);
         self.* = .{ .comp = comp, .width = width, .height = height, .pixels = try comp.allocator.alloc(u32, @as(usize, width) * height) };
         errdefer comp.allocator.free(self.pixels);
-        self.name_len = (std.fmt.bufPrint(&self.name_buffer, "HEADLESS-{d}", .{index + 1}) catch unreachable).len;
+        _ = self.label.print("HEADLESS-{d}", .{index + 1}) catch unreachable;
         self.repaint = comp.server.loop.timer(self, repaintReady);
         errdefer _ = comp.server.loop.remove(self.repaint);
         self.global = try comp.server.createGlobal(&ws.wl_output.interface, 4, self, mainloop.erase(bind));
@@ -1529,7 +1528,7 @@ pub const Output = struct {
     }
 
     fn name(self: *const Output) []const u8 {
-        return self.name_buffer[0..self.name_len];
+        return self.label.slice();
     }
 
     /// The size before its transform, as modes describe it.
@@ -1553,12 +1552,6 @@ pub const Output = struct {
             count += 1;
         }
         return buffer[0..count];
-    }
-
-    fn setName(self: *Output, text: []const u8) void {
-        const len = @min(text.len, self.name_buffer.len);
-        @memcpy(self.name_buffer[0..len], text[0..len]);
-        self.name_len = len;
     }
 
     fn box(self: *const Output) Rect {
@@ -1768,7 +1761,7 @@ pub const Output = struct {
             const overlaps = root.x < area.x + area.width and root.y < area.y + area.height and root.x +| w > area.x and root.y +| h > area.y;
             if (overlaps or root.surface.entered == self) flushTree(root.surface, time);
             if (root.surface.layer) |layer| if (layer.output == self) for (layer.previews.items) |preview| {
-                if (self.comp.findWindow(preview.id[0..preview.id_len])) |toplevel| if (toplevel.xdg) |xdg| if (xdg.surface) |surface| flushTree(surface, time);
+                if (self.comp.findWindow(preview.id.slice())) |toplevel| if (toplevel.xdg) |xdg| if (xdg.surface) |surface| flushTree(surface, time);
             };
         }
         if (self.comp.drag) |drag| if (drag.icon) |icon| if (self.contains(self.comp.seat.pointer_x, self.comp.seat.pointer_y)) flushTree(icon, time);
@@ -2845,16 +2838,15 @@ const CopyFrame = struct {
 };
 
 pub const Preview = struct {
-    id: [128]u8 = @splat(0),
-    id_len: usize = 0,
+    id: mainloop.Text(128) = .{},
     values: [9]f64 = @splat(0),
 
     pub fn init(id: []const u8, values: [9]f64) ?Preview {
         if (id.len == 0 or id.len > 128) return null;
         for (values) |value| if (!std.math.isFinite(value)) return null;
         if (values[2] <= 0 or values[3] <= 0 or values[6] <= 0 or values[7] <= 0) return null;
-        var preview: Preview = .{ .id_len = id.len, .values = values };
-        @memcpy(preview.id[0..id.len], id);
+        var preview: Preview = .{ .values = values };
+        preview.id.set(id);
         preview.values[8] = std.math.clamp(values[8], 0, 1);
         return preview;
     }
@@ -2874,33 +2866,14 @@ pub const Desk = struct {
         }
     };
     pub const Window = struct {
-        id: [128]u8 = @splat(0),
-        id_len: usize = 0,
-        title: [256]u8 = @splat(0),
-        title_len: usize = 0,
-        app_id: [256]u8 = @splat(0),
-        app_id_len: usize = 0,
+        id: mainloop.Text(128) = .{},
+        title: mainloop.Text(256) = .{},
+        app_id: mainloop.Text(256) = .{},
         workspace: u32,
         x: i32,
         y: i32,
         width: i32,
         height: i32,
-        pub fn identifier(self: *const Window) []const u8 {
-            return self.id[0..self.id_len];
-        }
-        pub fn name(self: *const Window) []const u8 {
-            return self.title[0..self.title_len];
-        }
-        pub fn appId(self: *const Window) []const u8 {
-            return self.app_id[0..self.app_id_len];
-        }
-        pub fn setText(self: *Window, comptime field: enum { id, title, app_id }, value: []const u8) void {
-            const buffer = &@field(self, @tagName(field));
-            var len = @min(value.len, buffer.len);
-            while (len < value.len and len > 0 and value[len] & 0xc0 == 0x80) len -= 1;
-            @memcpy(buffer[0..len], value[0..len]);
-            @field(self, @tagName(field) ++ "_len") = len;
-        }
     };
     pub const Snapshot = struct {
         current: u32 = 0,
@@ -2966,9 +2939,9 @@ pub const Desk = struct {
                     for (comp.toplevels.items) |toplevel| {
                         const geometry = if (toplevel.xdg) |xdg| xdg.windowGeometry() else Rect{};
                         var window: Window = .{ .workspace = toplevel.workspace, .x = toplevel.x, .y = toplevel.y, .width = geometry.width, .height = geometry.height };
-                        window.setText(.id, toplevel.identifier());
-                        window.setText(.title, toplevel.title);
-                        window.setText(.app_id, toplevel.app_id);
+                        window.id.set(toplevel.identifier());
+                        window.title.set(toplevel.title);
+                        window.app_id.set(toplevel.app_id);
                         args.out.windows.append(args.allocator, window) catch |err| oom(err);
                     }
                 },
@@ -3369,7 +3342,7 @@ const Compositor = struct {
     head_managers: std.ArrayList(*HeadManager) = .empty,
     output_sessions: std.ArrayList(*CaptureSession) = .empty,
     copy_frames: std.ArrayList(*CopyFrame) = .empty,
-    activation_tokens: std.ArrayList([24]u8) = .empty,
+    activation_tokens: std.ArrayList(mainloop.Text(24)) = .empty,
     next_token: u64 = 0,
     output_serial: u32 = 1,
     background: u32 = 0xff303030,
@@ -3750,10 +3723,9 @@ const Compositor = struct {
             if (!toplevel.mapped or snapshot.len == snapshot.items.len) continue;
             var item = &snapshot.items[snapshot.len];
             const label = if (toplevel.title.len > 0) toplevel.title else toplevel.app_id;
-            const id = toplevel.identifier();
-            @memcpy(item.id[0..@min(id.len, 255)], id[0..@min(id.len, 255)]);
-            @memcpy(item.app_id[0..@min(toplevel.app_id.len, 255)], toplevel.app_id[0..@min(toplevel.app_id.len, 255)]);
-            @memcpy(item.title[0..@min(label.len, 255)], label[0..@min(label.len, 255)]);
+            item.id.set(toplevel.identifier());
+            item.app_id.set(toplevel.app_id);
+            item.title.set(label);
             if (toplevel.xdg) |xdg| {
                 const geometry = xdg.windowGeometry();
                 item.width = @intCast(@max(0, geometry.width));
@@ -4632,7 +4604,7 @@ const Compositor = struct {
             .get_activation_token => |args| args.id.setHandler(Compositor, self, activationTokenRequest, null),
             .activate => |args| {
                 var known = false;
-                for (self.activation_tokens.items, 0..) |token, index| if (std.mem.eql(u8, std.mem.sliceTo(&token, 0), args.token)) {
+                for (self.activation_tokens.items, 0..) |*token, index| if (std.mem.eql(u8, token.slice(), args.token)) {
                     _ = self.activation_tokens.swapRemove(index);
                     known = true;
                     break;
@@ -4653,11 +4625,11 @@ const Compositor = struct {
         switch (request) {
             .commit => {
                 self.next_token +%= 1;
-                var token: [24]u8 = @splat(0);
-                _ = std.fmt.bufPrint(token[0..23], "native-{x}", .{self.next_token}) catch {};
+                var token: mainloop.Text(24) = .{};
+                _ = token.print("native-{x}", .{self.next_token}) catch unreachable;
                 if (self.activation_tokens.items.len >= 64) _ = self.activation_tokens.orderedRemove(0);
                 self.activation_tokens.append(self.allocator, token) catch |err| oom(err);
-                resource.sendDone(std.mem.sliceTo(&token, 0));
+                resource.sendDone(token.slice());
             },
             .set_serial, .set_app_id, .set_surface, .destroy => {},
         }
@@ -5103,12 +5075,12 @@ pub const Drm = struct {
     }
 
     fn openCard(self: *Drm) !void {
-        var path_buffer: [256]u8 = undefined;
+        var path_buffer: [32]u8 = undefined;
         const chosen = self.comp.environ.get("DESKTOP_DRM_DEVICE");
         for (0..16) |index| {
-            const path: [*:0]const u8 = if (chosen) |value| (std.fmt.bufPrintSentinel(&path_buffer, "{s}", .{value}, 0) catch break) else std.fmt.bufPrintSentinel(&path_buffer, "/dev/dri/card{d}", .{index}, 0) catch unreachable;
+            const path = chosen orelse std.fmt.bufPrint(&path_buffer, "/dev/dri/card{d}", .{index}) catch unreachable;
             if (chosen != null and index > 0) break;
-            std.Io.Dir.cwd().access(self.comp.io, std.mem.span(path), .{}) catch continue;
+            std.Io.Dir.cwd().access(self.comp.io, path, .{}) catch continue;
             const device = self.session.takeDevice(path) catch continue;
             const card = kms.Card.init(self.comp.allocator, device.fd) catch {
                 self.session.releaseDevice(device);
@@ -5157,7 +5129,7 @@ pub const Drm = struct {
         output.display = display;
         display.output = output;
         _ = self.attachTarget(output);
-        output.setName(display.name());
+        output.label.set(display.name());
         output.make = "Display";
         output.model = "Display";
         output.refresh = @intCast(display.mode.refreshMilli());
@@ -5445,7 +5417,7 @@ pub const Drm = struct {
         self.updateCursor();
     }
 
-    pub fn openRestricted(self: *Drm, path: [*:0]const u8) ?linux.fd_t {
+    pub fn openRestricted(self: *Drm, path: []const u8) ?linux.fd_t {
         const device = self.session.takeDevice(path) catch return null;
         const flags = linux.fcntl(device.fd, linux.F.GETFL, 0);
         if (linux.errno(flags) == .SUCCESS) _ = linux.fcntl(device.fd, linux.F.SETFL, flags | @as(u32, @bitCast(linux.O{ .NONBLOCK = true })));
@@ -5602,7 +5574,7 @@ pub const Handle = struct {
     ready: std.Io.Event = .unset,
     env_ready: std.Io.Event = .unset,
     failed: bool = false,
-    socket: [32:0]u8 = @splat(0),
+    socket: mainloop.Text(32) = .{},
     snapshot_lock: std.Io.Mutex = .init,
     snapshot: []u32 = &.{},
     desk: *Desk = undefined,
@@ -5630,7 +5602,7 @@ pub const Handle = struct {
             self.task.await(io);
             allocator.free(self.snapshot);
         }
-        try environ.put("WAYLAND_DISPLAY", std.mem.sliceTo(&self.socket, 0));
+        try environ.put("WAYLAND_DISPLAY", self.socket.slice());
         self.env_ready.set(io);
         try loop.setShared(Desk.key, self.desk);
         return self;
@@ -5680,8 +5652,7 @@ pub const Handle = struct {
         defer comp.deinit();
         defer self.desk.shutdown();
         try comp.init(self.mode);
-        const name = try server.addSocketAuto();
-        @memcpy(self.socket[0..name.len], name);
+        self.socket.set(try server.addSocketAuto());
         self.desk.mutex.lockUncancelable(self.io);
         self.desk.comp = &comp;
         self.desk.mutex.unlock(self.io);
@@ -5722,12 +5693,10 @@ const TestEnv = struct {
     environment: std.process.Environ.Map = undefined,
     resources: Resources = undefined,
     loop: mainloop.MainLoop = undefined,
-    runtime_buf: [64]u8 = undefined,
-    runtime_len: usize = 0,
+    runtime: mainloop.Text(64) = .{},
 
     fn start(self: *TestEnv, allocator: std.mem.Allocator, tag: []const u8) !void {
-        const dir = try std.fmt.bufPrintSentinel(&self.runtime_buf, "/tmp/desktop-native-{s}-{d}", .{ tag, linux.getpid() }, 0);
-        self.runtime_len = dir.len;
+        const dir = try self.runtime.print("/tmp/desktop-native-{s}-{d}", .{ tag, linux.getpid() });
         self.environment = try std.testing.environ.createMap(allocator);
         errdefer self.environment.deinit();
         std.Io.Dir.cwd().createDir(std.testing.io, dir, .fromMode(0o700)) catch {};
@@ -5742,7 +5711,7 @@ const TestEnv = struct {
         self.loop.deinit();
         self.resources.deinit();
         self.environment.deinit();
-        std.Io.Dir.cwd().deleteDir(std.testing.io, self.runtime_buf[0..self.runtime_len]) catch {};
+        std.Io.Dir.cwd().deleteDir(std.testing.io, self.runtime.slice()) catch {};
     }
 };
 
@@ -6414,10 +6383,9 @@ test "the desk places windows, switches workspaces and draws previews under the 
     try std.testing.expect(desk.call(.{ .snapshot = .{ .allocator = allocator, .out = &snapshot } }));
     try std.testing.expectEqual(@as(usize, 2), snapshot.windows.items.len);
     try std.testing.expectEqual(@as(u32, 0), snapshot.current);
-    try std.testing.expectEqualStrings("First", snapshot.windows.items[0].name());
-    var first_id: [128]u8 = undefined;
-    const id = first_id[0..snapshot.windows.items[0].id_len];
-    @memcpy(id, snapshot.windows.items[0].identifier());
+    try std.testing.expectEqualStrings("First", snapshot.windows.items[0].title.slice());
+    const first_id = snapshot.windows.items[0].id;
+    const id = first_id.slice();
 
     _ = desk.call(.{ .move = .{ .id = id, .workspace = 1 } });
     try std.testing.expect(desk.call(.{ .snapshot = .{ .allocator = allocator, .out = &snapshot } }));
