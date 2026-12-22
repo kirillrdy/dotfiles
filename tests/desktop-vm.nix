@@ -138,7 +138,7 @@ pkgs.testers.runNixOSTest {
       # The production reader and its systemd sandbox remain unchanged.
       systemd.services.test-power-supply = {
         path = [ pkgs.util-linux ];
-        before = [ "desktop-display-manager.service" ];
+        before = [ "desktop-power-restore.service" ];
         requiredBy = [ "desktop-display-manager.service" ];
         serviceConfig.Type = "oneshot";
         serviceConfig.RemainAfterExit = true;
@@ -154,6 +154,10 @@ pkgs.testers.runNixOSTest {
           echo Mains > /run/test-power/AC/type
           echo 1 > /run/test-power/AC/online
           mount --bind /run/test-power /sys/class/power_supply
+          mkdir /run/test-acpi
+          echo low-power balanced performance > /run/test-acpi/platform_profile_choices
+          echo balanced > /run/test-acpi/platform_profile
+          mount --bind /run/test-acpi /sys/firmware/acpi
         '';
       };
     };
@@ -285,13 +289,16 @@ pkgs.testers.runNixOSTest {
         machine.send_key("audiomute")
         machine.wait_until_succeeds(user("pactl get-sink-mute @DEFAULT_SINK@ | grep yes"), timeout=timedelta(seconds=10))
 
-    with subtest("quick settings unmute and set the volume"):
+    with subtest("quick settings unmute, set the volume and switch the power profile"):
         click(1250, 15)
         machine.screenshot("desktop-quick-settings")
         click(896, 121)
         machine.wait_until_succeeds(user("pactl get-sink-mute @DEFAULT_SINK@ | grep no"), timeout=timedelta(seconds=10))
         click(1180, 121)
         machine.fail(user("pactl get-sink-volume @DEFAULT_SINK@ | grep -F 45%"))
+        click(1140, 171)
+        machine.wait_until_succeeds("grep -x power-saver /var/lib/desktop-power/profile", timeout=timedelta(seconds=10))
+        machine.succeed("grep -x low-power /sys/firmware/acpi/platform_profile")
         machine.send_key("esc")
 
     with subtest("notifications expand, report their action and stay in the history"):

@@ -121,9 +121,6 @@ in
         done
       ''}";
       ExecStart = "${shell} power restore";
-      StateDirectory = "desktop-power";
-      StateDirectoryMode = "0775";
-      UMask = "0002";
     };
   };
   powerManagement.resumeCommands = ''
