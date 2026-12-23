@@ -91,15 +91,6 @@
       gtk-titlebar-style = tabs
     ''} /home/kirillvr/.config/ghostty/config.ghostty
   '';
-  # Work around NVIDIA EGL/GskGLRenderer tab-title text color flips in Ghostty.
-  systemd.user.services."app-com.mitchellh.ghostty" = lib.mkIf enableNvidia {
-    overrideStrategy = "asDropin";
-    environment = {
-      GSK_DEBUG = "full-redraw";
-      __GL_THREADED_OPTIMIZATIONS = "0";
-      PATH = lib.mkForce null;
-    };
-  };
   hardware.nvidia-container-toolkit.enable = enableNvidia;
   hardware.graphics.extraPackages = lib.optional (!enableNvidia) pkgs.intel-compute-runtime;
   environment.systemPackages = with pkgs; [
@@ -107,7 +98,18 @@
     nvtop
     file
     firefox-bin
-    ghostty
+    # Work around NVIDIA EGL/GskGLRenderer tab-title text color flips in Ghostty.
+    # Wrapped rather than set on its systemd unit, which direct launches bypass.
+    (
+      if enableNvidia then
+        ghostty.overrideAttrs {
+          preFixup = ''
+            gappsWrapperArgs+=(--set GSK_DEBUG full-redraw --set __GL_THREADED_OPTIMIZATIONS 0)
+          '';
+        }
+      else
+        ghostty
+    )
     slack
   ];
 }
