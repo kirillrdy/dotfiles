@@ -71,6 +71,7 @@
   };
   services.openssh.enable = true;
   services.tailscale.enable = true;
+  services.tailscale.useRoutingFeatures = lib.mkIf (hostName == "tsutenkaku") "server";
   services.xserver.videoDrivers = lib.optional enableNvidia "nvidia";
   services.xserver.xkb.options = "caps:none";
   swapDevices = [ { device = "/dev/nvme0n1p2"; } ];
