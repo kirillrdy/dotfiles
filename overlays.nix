@@ -2,20 +2,20 @@ final: prev:
 {
   # Pin antigravity-cli to the latest upstream release until nixpkgs catches up.
   antigravity-cli = prev.antigravity-cli.overrideAttrs (old: rec {
-    version = "1.6.1";
+    version = "1.6.4";
     src =
       let
         fetch =
           path: hash:
           prev.fetchurl {
-            url = "https://storage.googleapis.com/antigravity-public/antigravity-cli/${version}-6741038971355136/${path}";
+            url = "https://storage.googleapis.com/antigravity-public/antigravity-cli/${version}-4620199824064512/${path}";
             inherit hash;
           };
       in
       {
-        x86_64-linux = fetch "linux-x64/cli_linux_x64.tar.gz" "sha512-uOe0CEkkwtBZn/3fL4ZiTq5iT02vv9gd002+HnFRYwVBJ+akNUeqgJpYuslng51ywx9o8tajgTfQNXvZGoprrQ==";
-        aarch64-linux = fetch "linux-arm/cli_linux_arm64.tar.gz" "sha512-0QLJv3H/yVfqMui8kovVVu6TCjsUxNVPeikqo8yDaNANM1joEhS28fC+lnsWLVFg+jxSfsKeBigQSpK5lWDkvw==";
-        aarch64-darwin = fetch "darwin-arm/cli_mac_arm64.tar.gz" "sha512-bNQjpN8qU8SpvjBBKpsspNJlLJ7UwNYg6hpCFn4F2uWmzd0uMYNmGaO0TwDUMrE1+kNmiHcig8r0UQF9h+Klqw==";
+        x86_64-linux = fetch "linux-x64/cli_linux_x64.tar.gz" "sha512-7FhEwxMM14uczbEOyb9vbslgkztMw+/nwjxqgLRjVZHSpLPMnY4lxa/gtgrd3KNFLL6mcRK63kLwkkCtXh0ycg==";
+        aarch64-linux = fetch "linux-arm/cli_linux_arm64.tar.gz" "sha512-TMymTdfriq/MBRM1D01/O0bHHCpxdR7KMpoMSStMWf5ifZ50F4bcug+wLHAUN0c5LrE4BXPOBilpCGiv7kCSZQ==";
+        aarch64-darwin = fetch "darwin-arm/cli_mac_arm64.tar.gz" "sha512-4lD9+7cgNJnmbxUWZoN4pCaVzkUAgIz8K+1XFXnA9WfWb9eRjGB4ICFoVkLPSsHMs3H4eF5bPGm26pe2tDwx6Q==";
       }
       .${prev.stdenv.hostPlatform.system};
   });
