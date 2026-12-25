@@ -1825,67 +1825,6 @@ pub const Output = struct {
     }
 };
 
-fn keymapSection(text: []const u8, keyword: []const u8) ?struct { start: usize, end: usize } {
-    var from: usize = 0;
-    while (std.mem.indexOfPos(u8, text, from, keyword)) |start| {
-        from = start + keyword.len;
-        if (from < text.len and (std.ascii.isAlphanumeric(text[from]) or text[from] == '_')) continue;
-        const open = std.mem.indexOfScalarPos(u8, text, from, '{') orelse return null;
-        var depth: usize = 0;
-        var index = open;
-        var quoted = false;
-        while (index < text.len) : (index += 1) {
-            const char = text[index];
-            if (char == '"') quoted = !quoted;
-            if (quoted) continue;
-            if (char == '{') depth += 1;
-            if (char == '}') {
-                depth -= 1;
-                if (depth == 0) {
-                    var end = index + 1;
-                    while (end < text.len and text[end] != ';' and std.ascii.isWhitespace(text[end])) end += 1;
-                    if (end < text.len and text[end] == ';') end += 1;
-                    return .{ .start = start, .end = end };
-                }
-            }
-        }
-        return null;
-    }
-    return null;
-}
-
-fn completeKeymap(allocator: std.mem.Allocator, text: []const u8) !?[]u8 {
-    var result: std.ArrayList(u8) = .empty;
-    errdefer result.deinit(allocator);
-    var changed = false;
-    var rest = text;
-    try result.ensureTotalCapacity(allocator, text.len + keymap_text.len);
-    while (true) {
-        var next: ?struct { start: usize, end: usize, keyword: []const u8 } = null;
-        for ([_][]const u8{ "xkb_keycodes", "xkb_types", "xkb_compatibility", "xkb_symbols" }) |keyword| {
-            const found = keymapSection(rest, keyword) orelse continue;
-            if (next == null or found.start < next.?.start) next = .{ .start = found.start, .end = found.end, .keyword = keyword };
-        }
-        const section = next orelse break;
-        const body = rest[section.start..section.end];
-        const replacement = if (std.mem.indexOf(u8, body, "include") != null) keymapSection(keymap_text, section.keyword) else null;
-        try result.appendSlice(allocator, rest[0..section.start]);
-        if (replacement) |own| {
-            try result.appendSlice(allocator, keymap_text[own.start..own.end]);
-            changed = true;
-        } else {
-            try result.appendSlice(allocator, body);
-        }
-        rest = rest[section.end..];
-    }
-    if (!changed) {
-        result.deinit(allocator);
-        return null;
-    }
-    try result.appendSlice(allocator, rest);
-    return try result.toOwnedSlice(allocator);
-}
-
 fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keymap {
     const fd_rc = linux.memfd_create("desktop-keymap", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING);
     if (linux.errno(fd_rc) != .SUCCESS) return null;
@@ -1902,54 +1841,6 @@ fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keyma
     };
     _ = linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SEAL | linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE);
     return .{ .fd = fd, .size = @intCast(size), .map = xkb.Keymap.parse(allocator, text) catch null };
-}
-
-fn clientKeymap(allocator: std.mem.Allocator, io: std.Io, fd: wire.Fd, size: u32) Keymap {
-    var original: Keymap = .{ .fd = fd, .size = size };
-    if (size == 0 or size > 1 << 20) return original;
-    const memory_rc = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
-    if (linux.errno(memory_rc) != .SUCCESS) return original;
-    const memory: [*]u8 = @ptrFromInt(memory_rc);
-    defer _ = linux.munmap(memory, size);
-    const bytes: [*]const u8 = @ptrCast(memory);
-    const text = std.mem.sliceTo(bytes[0..size], 0);
-    const completed = (completeKeymap(allocator, text) catch null) orelse {
-        original.map = xkb.Keymap.parse(allocator, text) catch null;
-        return original;
-    };
-    defer allocator.free(completed);
-    const file = keymapFile(allocator, io, completed) orelse return original;
-    std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
-    return file;
-}
-
-test "virtual keyboard keymaps that include shared types and compatibility are completed" {
-    const wtype =
-        \\xkb_keymap {
-        \\xkb_keycodes "(unnamed)" {
-        \\minimum = 8;
-        \\maximum = 11;
-        \\<K1> = 9;
-        \\};
-        \\xkb_types "(unnamed)" { include "complete" };
-        \\xkb_compatibility "(unnamed)" { include "complete" };
-        \\xkb_symbols "(unnamed)" {
-        \\key <K1> {[U65E5]};
-        \\};
-        \\};
-    ;
-    const allocator = std.testing.allocator;
-    const completed = (try completeKeymap(allocator, wtype)).?;
-    defer allocator.free(completed);
-    try std.testing.expect(std.mem.indexOf(u8, completed, "include") == null);
-    try std.testing.expect(std.mem.indexOf(u8, completed, "key <K1> {[U65E5]};") != null);
-    try std.testing.expect(std.mem.indexOf(u8, completed, "type \"ALPHABETIC\"") != null);
-    const includes = "xkb_keymap {\n xkb_keycodes { include \"evdev+aliases(qwerty)\" };\n xkb_types { include \"complete\" };\n xkb_compatibility { include \"complete\" };\n xkb_symbols { include \"pc+us+inet(evdev)\" };\n};";
-    const own = (try completeKeymap(allocator, includes)).?;
-    defer allocator.free(own);
-    try std.testing.expect(std.mem.indexOf(u8, own, "include") == null);
-    try std.testing.expect(std.mem.indexOf(u8, own, "<ESC>") != null);
-    try std.testing.expect(try completeKeymap(allocator, keymap_text) == null);
 }
 
 const Hit = struct { surface: *Surface, x: i32, y: i32 };
@@ -2003,8 +1894,7 @@ const Seat = struct {
     cursor_mode: enum { default, surface, hidden } = .default,
     cursor_hotspot: [2]i32 = .{ 0, 0 },
     cursor_shape: u32 = 1,
-    default_keymap: Keymap = .{},
-    active_keymap: Keymap = .{},
+    keymap: Keymap = .{},
     modifiers: [4]u32 = .{ 0, 0, 0, 0 },
     pointer_x: f64 = 0,
     pointer_y: f64 = 0,
@@ -2029,12 +1919,11 @@ const Seat = struct {
                 } else configured = keymap;
             } else std.log.warn("compositor: {s} is not a keymap; using the built-in us layout", .{path});
         } else |_| {}
-        self.default_keymap = configured orelse keymapFile(self.comp.allocator, self.comp.io, keymap_text) orelse return error.Keymap;
-        self.active_keymap = self.default_keymap;
+        self.keymap = configured orelse keymapFile(self.comp.allocator, self.comp.io, keymap_text) orelse return error.Keymap;
     }
 
     fn deinit(self: *Seat) void {
-        self.default_keymap.deinit(self.comp.io);
+        self.keymap.deinit(self.comp.io);
         self.seats.deinit(self.comp.allocator);
         self.keyboards.deinit(self.comp.allocator);
         self.pointers.deinit(self.comp.allocator);
@@ -2054,7 +1943,7 @@ const Seat = struct {
                 const keyboard = args.id;
                 keyboard.setHandler(Seat, self, keyboardRequest, keyboardGone);
                 self.keyboards.append(self.comp.allocator, keyboard) catch |err| oom(err);
-                keyboard.sendKeymap(ws.wl_keyboard.KeymapFormat.xkb_v1, self.active_keymap.fd, self.active_keymap.size);
+                keyboard.sendKeymap(ws.wl_keyboard.KeymapFormat.xkb_v1, self.keymap.fd, self.keymap.size);
                 if (keyboard.version() >= 4) keyboard.sendRepeatInfo(25, 600);
                 if (self.keyboard_focus) |surface| if (surface.resource.client() == keyboard.client()) {
                     keyboard.sendEnter(self.comp.server.nextSerial(), surface.resource, &.{});
@@ -2135,13 +2024,6 @@ const Seat = struct {
         };
     }
 
-    fn useKeymap(self: *Seat, keymap: Keymap) void {
-        if (keymap.fd == self.active_keymap.fd) return;
-        self.active_keymap = keymap;
-        for (self.keyboards.items) |keyboard| keyboard.sendKeymap(ws.wl_keyboard.KeymapFormat.xkb_v1, keymap.fd, keymap.size);
-        self.sendModifiers();
-    }
-
     fn sendModifiers(self: *Seat) void {
         const surface = self.keyboard_focus orelse return;
         const m = self.modifiers;
@@ -2150,12 +2032,11 @@ const Seat = struct {
         }
     }
 
-    fn key(self: *Seat, keymap: Keymap, time: u32, code: u32, state: u32) void {
+    fn key(self: *Seat, time: u32, code: u32, state: u32) void {
         self.comp.activity();
-        self.useKeymap(keymap);
         const pressed = state == ws.wl_keyboard.KeyState.pressed;
         var handled = false;
-        if (keymap.map) |map| {
+        if (self.keymap.map) |map| {
             const xkb_state = keyState(map, self.modifiers);
             handled = self.comp.shortcut(xkb_state.keysym(code + 8), .{
                 .shift = xkb_state.active("Shift"),
@@ -2172,10 +2053,10 @@ const Seat = struct {
         if (!handled) if (self.keyboard_focus) |surface| for (self.keyboards.items) |keyboard| {
             if (keyboard.client() == surface.resource.client()) keyboard.sendKey(self.comp.server.nextSerial(), time, code, state);
         };
-        if (keymap.map) |map| self.trackModifiers(keymap, map, code, pressed);
+        if (self.keymap.map) |map| self.trackModifiers(map, code, pressed);
     }
 
-    fn trackModifiers(self: *Seat, keymap: Keymap, map: *const xkb.Keymap, code: u32, pressed: bool) void {
+    fn trackModifiers(self: *Seat, map: *const xkb.Keymap, code: u32, pressed: bool) void {
         if (pressed) {
             const state = keyState(map, self.modifiers);
             var groups: usize = 1;
@@ -2192,7 +2073,7 @@ const Seat = struct {
             if (next) |value| if (value != self.modifiers[3]) {
                 var values = self.modifiers;
                 values[3] = value;
-                self.setModifiers(keymap, values);
+                self.setModifiers(values);
             };
         }
         const mask = if (code + 8 < map.keys.len and map.keys[code + 8].defined) map.keys[code + 8].modmap else 0;
@@ -2207,14 +2088,13 @@ const Seat = struct {
         for (self.held) |held| depressed |= held;
         values[0] = depressed;
         if (std.mem.eql(u32, &values, &self.modifiers)) return;
-        self.setModifiers(keymap, values);
+        self.setModifiers(values);
     }
 
-    fn setModifiers(self: *Seat, keymap: Keymap, values: [4]u32) void {
-        self.useKeymap(keymap);
+    fn setModifiers(self: *Seat, values: [4]u32) void {
         self.modifiers = values;
-        if (self.comp.drm) |backend| if (keymap.map) |map| backend.updateLeds(map, values[2]);
-        if (self.comp.cycling) if (keymap.map) |map| {
+        if (self.comp.drm) |backend| if (self.keymap.map) |map| backend.updateLeds(map, values[2]);
+        if (self.comp.cycling) if (self.keymap.map) |map| {
             const xkb_state = keyState(map, values);
             if (!xkb_state.active("Mod1") and !xkb_state.active("Mod4")) self.comp.finishCycle(false);
         };
@@ -2362,43 +2242,6 @@ const Seat = struct {
         for (self.pointers.items) |pointer| {
             if (pointer.client() == surface.resource.client() and pointer.version() >= 5) pointer.sendFrame();
         }
-    }
-};
-
-const VirtualKeyboard = struct {
-    comp: *Compositor,
-    keymap: ?Keymap = null,
-
-    fn handle(self: *VirtualKeyboard, resource: ws.zwp_virtual_keyboard_v1, request: ws.zwp_virtual_keyboard_v1.Request) void {
-        const seat = &self.comp.seat;
-        switch (request) {
-            .keymap => |args| {
-                self.release();
-                self.keymap = clientKeymap(self.comp.allocator, self.comp.io, args.fd, args.size);
-            },
-            .key => |args| {
-                const keymap = self.keymap orelse return resource.postError(ws.zwp_virtual_keyboard_v1.Error.no_keymap, "no keymap set", .{});
-                seat.key(keymap, args.time, args.key, args.state);
-            },
-            .modifiers => |args| {
-                const keymap = self.keymap orelse return resource.postError(ws.zwp_virtual_keyboard_v1.Error.no_keymap, "no keymap set", .{});
-                seat.setModifiers(keymap, .{ args.mods_depressed, args.mods_latched, args.mods_locked, args.group });
-            },
-            .destroy => {},
-        }
-    }
-
-    fn release(self: *VirtualKeyboard) void {
-        const keymap = self.keymap orelse return;
-        const seat = &self.comp.seat;
-        if (seat.active_keymap.fd == keymap.fd) seat.useKeymap(seat.default_keymap);
-        keymap.deinit(self.comp.io);
-        self.keymap = null;
-    }
-
-    fn destroyed(self: *VirtualKeyboard, _: ws.zwp_virtual_keyboard_v1) void {
-        self.release();
-        self.comp.allocator.destroy(self);
     }
 };
 
@@ -3365,7 +3208,6 @@ const Compositor = struct {
         try self.expose(ws.zwlr_data_control_manager_v1, 2, dataControlManagerRequest);
         try self.expose(ws.zwp_primary_selection_device_manager_v1, 1, primarySelectionRequest);
         try self.expose(ws.zwlr_layer_shell_v1, 4, layerShellRequest);
-        try self.expose(ws.zwp_virtual_keyboard_manager_v1, 1, virtualKeyboardManagerRequest);
         try self.expose(ws.zwlr_virtual_pointer_manager_v1, 2, virtualPointerManagerRequest);
         _ = try server.createGlobal(&ws.zwlr_output_manager_v1.interface, 4, self, mainloop.erase(bindOutputManagement));
         try self.expose(ws.zxdg_decoration_manager_v1, 1, decorationManagerRequest);
@@ -4169,15 +4011,6 @@ const Compositor = struct {
                 surface.layer = layer;
                 self.layers.append(self.allocator, layer) catch |err| oom(err);
                 args.id.setHandler(Layer, layer, Layer.handle, Layer.destroyed);
-            },
-        }
-    }
-
-    fn virtualKeyboardManagerRequest(self: *Compositor, _: ws.zwp_virtual_keyboard_manager_v1, request: ws.zwp_virtual_keyboard_manager_v1.Request) void {
-        switch (request) {
-            .create_virtual_keyboard => |args| {
-                const keyboard = create(VirtualKeyboard, self, .{ .comp = self }) orelse return;
-                args.id.setHandler(VirtualKeyboard, keyboard, VirtualKeyboard.handle, VirtualKeyboard.destroyed);
             },
         }
     }
@@ -5377,7 +5210,7 @@ pub const Drm = struct {
         }
         if (!active) {
             seat.held = @splat(0);
-            seat.setModifiers(seat.default_keymap, .{ 0, 0, seat.modifiers[2], seat.modifiers[3] });
+            seat.setModifiers(.{ 0, 0, seat.modifiers[2], seat.modifiers[3] });
         }
     }
 
@@ -5429,7 +5262,7 @@ pub const Drm = struct {
         const seat = &self.comp.seat;
         switch (event) {
             .key => |k| {
-                if (k.pressed) if (seat.default_keymap.map) |map| {
+                if (k.pressed) if (seat.keymap.map) |map| {
                     const sym = keyState(map, seat.modifiers).keysym(k.code + 8);
                     if (sym >= keysyms.XF86Switch_VT_1 and sym <= keysyms.XF86Switch_VT_12) {
                         if (k.code < seat.consumed.len) seat.consumed[k.code] = true;
@@ -5437,7 +5270,7 @@ pub const Drm = struct {
                         return;
                     }
                 };
-                seat.key(seat.default_keymap, k.time, k.code, @intFromBool(k.pressed));
+                seat.key(k.time, k.code, @intFromBool(k.pressed));
             },
             .motion => |m| {
                 seat.moveBy(m.dx, m.dy, m.time);
@@ -5711,7 +5544,6 @@ const TestClient = struct {
     layers: ?wl.zwlr_layer_shell_v1 = null,
     data: ?wl.wl_data_device_manager = null,
     pointers: ?wl.zwlr_virtual_pointer_manager_v1 = null,
-    keyboards: ?wl.zwp_virtual_keyboard_manager_v1 = null,
     output_manager: ?wl.zwlr_output_manager_v1 = null,
     viewporter: ?wl.wp_viewporter = null,
     fractional: ?wl.wp_fractional_scale_manager_v1 = null,
@@ -5740,7 +5572,6 @@ const TestClient = struct {
                     .{ "zwlr_layer_shell_v1", "layers", wl.zwlr_layer_shell_v1, 4 },
                     .{ "wl_data_device_manager", "data", wl.wl_data_device_manager, 3 },
                     .{ "zwlr_virtual_pointer_manager_v1", "pointers", wl.zwlr_virtual_pointer_manager_v1, 2 },
-                    .{ "zwp_virtual_keyboard_manager_v1", "keyboards", wl.zwp_virtual_keyboard_manager_v1, 1 },
                     .{ "zwlr_output_manager_v1", "output_manager", wl.zwlr_output_manager_v1, 4 },
                     .{ "wp_viewporter", "viewporter", wl.wp_viewporter, 1 },
                     .{ "wp_fractional_scale_manager_v1", "fractional", wl.wp_fractional_scale_manager_v1, 1 },
