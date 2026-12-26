@@ -10,7 +10,7 @@ pkgs.stdenv.mkDerivation {
   ];
   desktopItems = [
     (pkgs.makeDesktopItem {
-      name = "browser";
+      name = "browser-zig";
       desktopName = "Browser";
       exec = "browser %u";
       icon = "browser-zig";
