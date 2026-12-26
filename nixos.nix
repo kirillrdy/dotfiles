@@ -4,6 +4,7 @@
   hostName,
   enableNvidia ? false,
   desktop-zig,
+  browser-zig,
   terminal-zig,
   ...
 }:
@@ -115,6 +116,10 @@
         ghostty
     )
     slack
+    (import ./browser-zig.nix {
+      inherit pkgs;
+      src = browser-zig;
+    })
     (import ./terminal-zig.nix {
       inherit pkgs;
       src = terminal-zig;

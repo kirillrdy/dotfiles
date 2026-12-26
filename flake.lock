@@ -1,5 +1,21 @@
 {
   "nodes": {
+    "browser-zig": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798267973,
+        "narHash": "sha256-GLvafjStHsanQnyfuqWqW54w0Zvc1GJJ/aN37vnzGDQ=",
+        "owner": "kirillrdy",
+        "repo": "browser-zig",
+        "rev": "9b8c1f5d0a40cec1c6b3a1843025d84ebfca0ecf",
+        "type": "github"
+      },
+      "original": {
+        "owner": "kirillrdy",
+        "repo": "browser-zig",
+        "type": "github"
+      }
+    },
     "darwin": {
       "inputs": {
         "nixpkgs": [
@@ -53,6 +69,7 @@
     },
     "root": {
       "inputs": {
+        "browser-zig": "browser-zig",
         "darwin": "darwin",
         "desktop-zig": "desktop-zig",
         "nixpkgs": "nixpkgs",

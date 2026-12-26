@@ -8,6 +8,10 @@
       url = "github:kirillrdy/desktop-zig";
       flake = false;
     };
+    browser-zig = {
+      url = "github:kirillrdy/browser-zig";
+      flake = false;
+    };
     terminal-zig = {
       url = "github:kirillrdy/terminal-zig";
       flake = false;
@@ -18,6 +22,7 @@
       nixpkgs,
       darwin,
       desktop-zig,
+      browser-zig,
       terminal-zig,
       ...
     }:
@@ -42,6 +47,7 @@
               hostName
               enableNvidia
               desktop-zig
+              browser-zig
               terminal-zig
               ;
           };
@@ -56,6 +62,10 @@
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
           default = import "${desktop-zig}/desktop-zig.nix" { inherit pkgs; };
+          browser-zig = import ./browser-zig.nix {
+            inherit pkgs;
+            src = browser-zig;
+          };
           terminal-zig = import ./terminal-zig.nix {
             inherit pkgs;
             src = terminal-zig;
