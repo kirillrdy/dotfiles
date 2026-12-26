@@ -46,6 +46,8 @@
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
     ];
   };
+  # The font Ghostty has built in, which terminal-zig uses when it is installed.
+  fonts.packages = [ pkgs.jetbrains-mono ];
   hardware.enableRedistributableFirmware = true;
   hardware.firmwareCompression = "xz";
   hardware.bluetooth.enable = false;
