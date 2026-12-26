@@ -55,7 +55,24 @@
       "inputs": {
         "darwin": "darwin",
         "desktop-zig": "desktop-zig",
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "terminal-zig": "terminal-zig"
+      }
+    },
+    "terminal-zig": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798156836,
+        "narHash": "sha256-J+5KL5G0rb42FBv971mN3ctO8Qet34SQPSCajiV+1bQ=",
+        "owner": "kirillrdy",
+        "repo": "terminal-zig",
+        "rev": "2adacb1009a6d4ce215bb10091145be55b3c97d5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "kirillrdy",
+        "repo": "terminal-zig",
+        "type": "github"
       }
     }
   },

@@ -8,12 +8,17 @@
       url = "github:kirillrdy/desktop-zig";
       flake = false;
     };
+    terminal-zig = {
+      url = "github:kirillrdy/terminal-zig";
+      flake = false;
+    };
   };
   outputs =
     {
       nixpkgs,
       darwin,
       desktop-zig,
+      terminal-zig,
       ...
     }:
     let
@@ -37,6 +42,7 @@
               hostName
               enableNvidia
               desktop-zig
+              terminal-zig
               ;
           };
           modules = [ ./nixos.nix ];
@@ -50,6 +56,10 @@
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
           default = import "${desktop-zig}/desktop-zig.nix" { inherit pkgs; };
+          terminal-zig = import ./terminal-zig.nix {
+            inherit pkgs;
+            src = terminal-zig;
+          };
           update = pkgs.writeShellApplication {
             name = "update";
             runtimeInputs = [
