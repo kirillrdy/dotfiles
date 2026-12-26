@@ -20,6 +20,22 @@
         "type": "github"
       }
     },
+    "desktop-zig": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798244847,
+        "narHash": "sha256-eo16lXrpgPpzdZbxM6SbIKpSYDKwwXI2ZtzBIh6TdVI=",
+        "owner": "kirillrdy",
+        "repo": "desktop-zig",
+        "rev": "86dd911078452cf3fc809300cad57f6a79dadc6b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "kirillrdy",
+        "repo": "desktop-zig",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1798141013,
@@ -38,6 +54,7 @@
     "root": {
       "inputs": {
         "darwin": "darwin",
+        "desktop-zig": "desktop-zig",
         "nixpkgs": "nixpkgs"
       }
     }

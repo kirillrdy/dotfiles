@@ -3,12 +3,13 @@
   lib,
   hostName,
   enableNvidia ? false,
+  desktop-zig,
   ...
 }:
 {
   imports = [
     ./common.nix
-    ./desktop.nix
+    "${desktop-zig}/desktop.nix"
   ];
   boot.kernelPackages = pkgs.linuxPackages_7_3;
   boot.binfmt.emulatedSystems = [ "aarch64-linux" ];

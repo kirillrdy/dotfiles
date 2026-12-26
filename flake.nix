@@ -4,11 +4,16 @@
     nixpkgs.url = "github:nixos/nixpkgs";
     darwin.url = "github:nix-darwin/nix-darwin";
     darwin.inputs.nixpkgs.follows = "nixpkgs";
+    desktop-zig = {
+      url = "github:kirillrdy/desktop-zig";
+      flake = false;
+    };
   };
   outputs =
     {
       nixpkgs,
       darwin,
+      desktop-zig,
       ...
     }:
     let
@@ -31,6 +36,7 @@
             inherit
               hostName
               enableNvidia
+              desktop-zig
               ;
           };
           modules = [ ./nixos.nix ];
@@ -43,7 +49,7 @@
           neovim = import ./neovim.nix nixpkgs.legacyPackages.${system};
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
-          default = import ./desktop-zig.nix { inherit pkgs; };
+          default = import "${desktop-zig}/desktop-zig.nix" { inherit pkgs; };
           update = pkgs.writeShellApplication {
             name = "update";
             runtimeInputs = [
@@ -88,6 +94,9 @@
       );
 
       darwinConfigurations."shirahama" = darwin.lib.darwinSystem {
+        specialArgs = {
+          inherit desktop-zig;
+        };
         modules = [
           ./darwin.nix
           "${nixpkgs}/nixos/modules/programs/git.nix"
@@ -98,7 +107,7 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          desktop = import ./desktop-zig.nix { inherit pkgs; };
+          desktop = import "${desktop-zig}/desktop-zig.nix" { inherit pkgs; };
         in
         {
           default = pkgs.mkShell {
@@ -131,7 +140,7 @@
         }
       );
 
-      checks.x86_64-linux = import ./tests { inherit pkgs; };
+      checks.x86_64-linux = import "${desktop-zig}/tests" { inherit pkgs; };
 
       nixosConfigurations = builtins.mapAttrs mkSystem {
         # Lenovo X1 gen13, lunarlake

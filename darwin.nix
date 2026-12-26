@@ -1,4 +1,9 @@
-{ pkgs, lib, ... }:
+{
+  pkgs,
+  lib,
+  desktop-zig,
+  ...
+}:
 {
   imports = [ ./common.nix ];
 
@@ -14,7 +19,7 @@
 
   # The panel's indicators in the menu bar, started at login.
   launchd.user.agents.desktop-macos.serviceConfig = {
-    ProgramArguments = [ (lib.getExe (import ./desktop-macos.nix { inherit pkgs; })) ];
+    ProgramArguments = [ (lib.getExe (import "${desktop-zig}/desktop-macos.nix" { inherit pkgs; })) ];
     RunAtLoad = true;
     KeepAlive = true;
     ProcessType = "Interactive";
