@@ -3,11 +3,11 @@
     "browser-zig": {
       "flake": false,
       "locked": {
-        "lastModified": 1798267973,
-        "narHash": "sha256-GLvafjStHsanQnyfuqWqW54w0Zvc1GJJ/aN37vnzGDQ=",
+        "lastModified": 1798318299,
+        "narHash": "sha256-bCvs6L+SobxLQqdaaBPKIGt6srUHZTz481VxsbRJWJ8=",
         "owner": "kirillrdy",
         "repo": "browser-zig",
-        "rev": "9b8c1f5d0a40cec1c6b3a1843025d84ebfca0ecf",
+        "rev": "7b75888bb37dd38a8e50a053dde783c30e893c68",
         "type": "github"
       },
       "original": {
