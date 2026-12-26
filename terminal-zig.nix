@@ -13,7 +13,7 @@ pkgs.stdenv.mkDerivation {
       name = "terminal";
       desktopName = "Terminal";
       exec = "terminal";
-      icon = "utilities-terminal";
+      icon = "terminal-zig";
       categories = [
         "System"
         "TerminalEmulator"
@@ -36,6 +36,7 @@ pkgs.stdenv.mkDerivation {
   '';
   installPhase = ''
     runHook preInstall
+    install -Dm644 ${./terminal-zig.svg} "$out/share/icons/hicolor/scalable/apps/terminal-zig.svg"
     runHook postInstall
   '';
   meta = {
