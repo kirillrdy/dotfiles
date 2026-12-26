@@ -62,11 +62,11 @@
     "terminal-zig": {
       "flake": false,
       "locked": {
-        "lastModified": 1798268862,
-        "narHash": "sha256-lju5KjhyIPjOvXYlrPPScphTXpsvkryrJ/g0yaTy4RM=",
+        "lastModified": 1798269601,
+        "narHash": "sha256-NXiyqVdU7GZxG1ffSEgn4S36xkS2qnPdHuDUdEJjeNg=",
         "owner": "kirillrdy",
         "repo": "terminal-zig",
-        "rev": "7fceaf8bc9cb68501ab24c2b062c5c0e5e7e9ce0",
+        "rev": "9feed5402949195fd9fc94af069db903603704b8",
         "type": "github"
       },
       "original": {
