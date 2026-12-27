@@ -55,11 +55,11 @@
     "editor-zig": {
       "flake": false,
       "locked": {
-        "lastModified": 1798344164,
-        "narHash": "sha256-sJXJ/DD2YkfOfm4t7fHdIYT7vEP/xp2N5Hw59PO+pxE=",
+        "lastModified": 1798348260,
+        "narHash": "sha256-ozGpSmuDB5zMVAe4Ntz3v9dgLZRh9KYqCUJvH4q6hzE=",
         "owner": "kirillrdy",
         "repo": "editor-zig",
-        "rev": "fcf3e1abe9c65b35f4fb3497ad5e4f7641293a45",
+        "rev": "1430f63f12706186ee1f24b22fd01b55b60ea168",
         "type": "github"
       },
       "original": {

@@ -10,9 +10,9 @@ pkgs.stdenv.mkDerivation {
   ];
   desktopItems = [
     (pkgs.makeDesktopItem {
-      name = "zvi";
+      name = "editor";
       desktopName = "Editor";
-      exec = "zvi --gui %f";
+      exec = "editor --gui %f";
       icon = "editor-zig";
       categories = [
         "Utility"
@@ -42,7 +42,7 @@ pkgs.stdenv.mkDerivation {
   meta = {
     description = "Small vim-like text editor written in Zig";
     homepage = "https://github.com/kirillrdy/editor-zig";
-    mainProgram = "zvi";
+    mainProgram = "editor";
     platforms = pkgs.lib.platforms.linux;
   };
 }

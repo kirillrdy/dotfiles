@@ -93,7 +93,7 @@
   };
   hardware.nvidia-container-toolkit.enable = enableNvidia;
   hardware.graphics.extraPackages = lib.optional (!enableNvidia) pkgs.intel-compute-runtime;
-  environment.variables.EDITOR = "zvi";
+  environment.variables.EDITOR = "editor";
   environment.systemPackages = with pkgs; [
     (if enableNvidia then btop-cuda else btop)
     nvtop
