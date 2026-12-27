@@ -1,14 +1,12 @@
 { pkgs, ... }:
 {
   environment.systemPackages = with pkgs; [
-    (import ./neovim.nix pkgs)
     antigravity-cli
     awscli2
     claude-code
     ncdu
     gh
     jq
-    neovide
     nil
     nix-tree
     nix-update
@@ -20,11 +18,6 @@
     zig
     zls
   ];
-
-  environment.variables = {
-    EDITOR = "nvim";
-    NEOVIDE_FORK = "1";
-  };
 
   nix.settings = {
     experimental-features = [

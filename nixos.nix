@@ -5,6 +5,7 @@
   enableNvidia ? false,
   desktop-zig,
   browser-zig,
+  editor-zig,
   terminal-zig,
   ...
 }:
@@ -47,7 +48,7 @@
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
     ];
   };
-  # The font Ghostty has built in, which terminal-zig uses when it is installed.
+  # terminal-zig uses this font when it is installed.
   fonts.packages = [ pkgs.jetbrains-mono ];
   hardware.enableRedistributableFirmware = true;
   hardware.firmwareCompression = "xz";
@@ -90,35 +91,22 @@
       "wheel"
     ];
   };
-  system.activationScripts.ghosttyConfig = ''
-    install -d -o kirillvr -g users /home/kirillvr/.config/ghostty
-    install -m 644 -o kirillvr -g users ${pkgs.writeText "config.ghostty" ''
-      gtk-titlebar-style = tabs
-    ''} /home/kirillvr/.config/ghostty/config.ghostty
-  '';
   hardware.nvidia-container-toolkit.enable = enableNvidia;
   hardware.graphics.extraPackages = lib.optional (!enableNvidia) pkgs.intel-compute-runtime;
+  environment.variables.EDITOR = "zvi";
   environment.systemPackages = with pkgs; [
     (if enableNvidia then btop-cuda else btop)
     nvtop
     file
     firefox-bin
-    # Work around NVIDIA EGL/GskGLRenderer tab-title text color flips in Ghostty.
-    # Wrapped rather than set on its systemd unit, which direct launches bypass.
-    (
-      if enableNvidia then
-        ghostty.overrideAttrs {
-          preFixup = ''
-            gappsWrapperArgs+=(--set GSK_DEBUG full-redraw --set __GL_THREADED_OPTIMIZATIONS 0)
-          '';
-        }
-      else
-        ghostty
-    )
     slack
     (import ./browser-zig.nix {
       inherit pkgs;
       src = browser-zig;
+    })
+    (import ./editor-zig.nix {
+      inherit pkgs;
+      src = editor-zig;
     })
     (import ./terminal-zig.nix {
       inherit pkgs;

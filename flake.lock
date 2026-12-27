@@ -3,11 +3,11 @@
     "browser-zig": {
       "flake": false,
       "locked": {
-        "lastModified": 1798318299,
-        "narHash": "sha256-bCvs6L+SobxLQqdaaBPKIGt6srUHZTz481VxsbRJWJ8=",
+        "lastModified": 1798344164,
+        "narHash": "sha256-JkTC61cROutkTeSoph9JugeJOZZUwEPHSZ/bfTQR0oA=",
         "owner": "kirillrdy",
         "repo": "browser-zig",
-        "rev": "7b75888bb37dd38a8e50a053dde783c30e893c68",
+        "rev": "49b0fc1b2979d9f6b018df69198d952e7d4e8c4d",
         "type": "github"
       },
       "original": {
@@ -39,16 +39,32 @@
     "desktop-zig": {
       "flake": false,
       "locked": {
-        "lastModified": 1798244847,
-        "narHash": "sha256-eo16lXrpgPpzdZbxM6SbIKpSYDKwwXI2ZtzBIh6TdVI=",
+        "lastModified": 1798344164,
+        "narHash": "sha256-Ie3JMQmuBovNJzUamnE3e6gSJXDRp0s13evLoq1Y0Mc=",
         "owner": "kirillrdy",
         "repo": "desktop-zig",
-        "rev": "86dd911078452cf3fc809300cad57f6a79dadc6b",
+        "rev": "bafc8584b10b1f6dfc028055dfaa9216e0a5506b",
         "type": "github"
       },
       "original": {
         "owner": "kirillrdy",
         "repo": "desktop-zig",
+        "type": "github"
+      }
+    },
+    "editor-zig": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798344164,
+        "narHash": "sha256-sJXJ/DD2YkfOfm4t7fHdIYT7vEP/xp2N5Hw59PO+pxE=",
+        "owner": "kirillrdy",
+        "repo": "editor-zig",
+        "rev": "fcf3e1abe9c65b35f4fb3497ad5e4f7641293a45",
+        "type": "github"
+      },
+      "original": {
+        "owner": "kirillrdy",
+        "repo": "editor-zig",
         "type": "github"
       }
     },
@@ -72,6 +88,7 @@
         "browser-zig": "browser-zig",
         "darwin": "darwin",
         "desktop-zig": "desktop-zig",
+        "editor-zig": "editor-zig",
         "nixpkgs": "nixpkgs",
         "terminal-zig": "terminal-zig"
       }
@@ -79,11 +96,11 @@
     "terminal-zig": {
       "flake": false,
       "locked": {
-        "lastModified": 1798270198,
-        "narHash": "sha256-94S2Zxo7mrfnrpbpwyZu8BmnmpI3jixjoHxo1mSRb7k=",
+        "lastModified": 1798344164,
+        "narHash": "sha256-eJ9HYN80vlvEBgQYLBmvPMTZYei9m33DS/uM/N2Xqw8=",
         "owner": "kirillrdy",
         "repo": "terminal-zig",
-        "rev": "a3cf65b637b2b76f9a4899a705dd346362416abd",
+        "rev": "f433002888d59646a025efcb5848477f61dd775e",
         "type": "github"
       },
       "original": {

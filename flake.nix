@@ -12,6 +12,10 @@
       url = "github:kirillrdy/browser-zig";
       flake = false;
     };
+    editor-zig = {
+      url = "github:kirillrdy/editor-zig";
+      flake = false;
+    };
     terminal-zig = {
       url = "github:kirillrdy/terminal-zig";
       flake = false;
@@ -23,6 +27,7 @@
       darwin,
       desktop-zig,
       browser-zig,
+      editor-zig,
       terminal-zig,
       ...
     }:
@@ -48,6 +53,7 @@
               enableNvidia
               desktop-zig
               browser-zig
+              editor-zig
               terminal-zig
               ;
           };
@@ -57,14 +63,15 @@
     {
       packages = lib.genAttrs systems (
         system:
-        {
-          neovim = import ./neovim.nix nixpkgs.legacyPackages.${system};
-        }
-        // lib.optionalAttrs (system == "x86_64-linux") {
+        lib.optionalAttrs (system == "x86_64-linux") {
           default = import "${desktop-zig}/desktop-zig.nix" { inherit pkgs; };
           browser-zig = import ./browser-zig.nix {
             inherit pkgs;
             src = browser-zig;
+          };
+          editor-zig = import ./editor-zig.nix {
+            inherit pkgs;
+            src = editor-zig;
           };
           terminal-zig = import ./terminal-zig.nix {
             inherit pkgs;
