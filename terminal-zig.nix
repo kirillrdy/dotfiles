@@ -36,7 +36,7 @@ pkgs.stdenv.mkDerivation {
   '';
   installPhase = ''
     runHook preInstall
-    install -Dm644 ${./terminal-zig.svg} "$out/share/icons/hicolor/scalable/apps/terminal-zig.svg"
+    install -Dm644 ${src}/terminal-zig.svg "$out/share/icons/hicolor/scalable/apps/terminal-zig.svg"
     runHook postInstall
   '';
   meta = {

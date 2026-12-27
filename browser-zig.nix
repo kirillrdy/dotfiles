@@ -36,7 +36,7 @@ pkgs.stdenv.mkDerivation {
   '';
   installPhase = ''
     runHook preInstall
-    install -Dm644 ${./browser-zig.svg} "$out/share/icons/hicolor/scalable/apps/browser-zig.svg"
+    install -Dm644 ${src}/browser-zig.svg "$out/share/icons/hicolor/scalable/apps/browser-zig.svg"
     runHook postInstall
   '';
   meta = {
