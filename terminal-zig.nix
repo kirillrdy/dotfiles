@@ -1,4 +1,19 @@
 { pkgs, src }:
+let
+  inherit (pkgs.stdenv.hostPlatform) isDarwin;
+  infoPlist = pkgs.writeText "Info.plist" (
+    pkgs.lib.generators.toPlist { escape = true; } {
+      CFBundleExecutable = "terminal";
+      CFBundleIconFile = "terminal-zig";
+      CFBundleIdentifier = "com.github.kirillrdy.terminal-zig";
+      CFBundleName = "Terminal Zig";
+      CFBundlePackageType = "APPL";
+      CFBundleShortVersionString = "0.1.0";
+      CFBundleVersion = "0.1.0";
+      NSHighResolutionCapable = true;
+    }
+  );
+in
 pkgs.stdenv.mkDerivation {
   pname = "terminal-zig";
   version = "0.1.0";
@@ -7,8 +22,12 @@ pkgs.stdenv.mkDerivation {
   nativeBuildInputs = [
     pkgs.zig_0_17
     pkgs.copyDesktopItems
+  ]
+  ++ pkgs.lib.optionals isDarwin [
+    pkgs.librsvg
+    pkgs.libicns
   ];
-  desktopItems = [
+  desktopItems = pkgs.lib.optionals (!isDarwin) [
     (pkgs.makeDesktopItem {
       name = "terminal";
       desktopName = "Terminal";
@@ -36,13 +55,32 @@ pkgs.stdenv.mkDerivation {
   '';
   installPhase = ''
     runHook preInstall
-    install -Dm644 ${src}/terminal-zig.svg "$out/share/icons/hicolor/scalable/apps/terminal-zig.svg"
+  ''
+  + (
+    if isDarwin then
+      ''
+        app="$out/Applications/Terminal Zig.app/Contents"
+        mkdir -p "$app/MacOS" "$app/Resources"
+        mv "$out/bin/terminal" "$app/MacOS/terminal"
+        ln -s "$app/MacOS/terminal" "$out/bin/terminal"
+        for size in 128 256 512; do
+          rsvg-convert --width $size --height $size ${src}/terminal-zig.svg --output "icon_$size.png"
+        done
+        png2icns "$app/Resources/terminal-zig.icns" icon_*.png
+        cp ${infoPlist} "$app/Info.plist"
+      ''
+    else
+      ''
+        install -Dm644 ${src}/terminal-zig.svg "$out/share/icons/hicolor/scalable/apps/terminal-zig.svg"
+      ''
+  )
+  + ''
     runHook postInstall
   '';
   meta = {
-    description = "Small Wayland terminal emulator written in Zig";
+    description = "Small terminal emulator written in Zig";
     homepage = "https://github.com/kirillrdy/terminal-zig";
     mainProgram = "terminal";
-    platforms = pkgs.lib.platforms.linux;
+    platforms = pkgs.lib.platforms.linux ++ pkgs.lib.platforms.darwin;
   };
 }

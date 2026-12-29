@@ -2,6 +2,8 @@
   pkgs,
   lib,
   desktop-zig,
+  editor-zig,
+  terminal-zig,
   ...
 }:
 {
@@ -9,6 +11,14 @@
 
   environment.systemPackages = with pkgs; [
     btop
+    (import ./editor-zig.nix {
+      inherit pkgs;
+      src = editor-zig;
+    })
+    (import ./terminal-zig.nix {
+      inherit pkgs;
+      src = terminal-zig;
+    })
   ];
 
   networking.hostName = "shirahama";
@@ -26,7 +36,10 @@
     StandardErrorPath = "/tmp/desktop-macos.log";
   };
 
-  environment.variables.GIT_CONFIG_SYSTEM = "/etc/gitconfig";
+  environment.variables = {
+    EDITOR = "editor";
+    GIT_CONFIG_SYSTEM = "/etc/gitconfig";
+  };
 
   programs.bash.completion.enable = true;
   programs.bash.interactiveShellInit = ''PS1='\[\e[32m\]\u@\h:\w> \[\e[0m\]' '';

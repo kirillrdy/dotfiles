@@ -122,7 +122,7 @@
 
       darwinConfigurations."shirahama" = darwin.lib.darwinSystem {
         specialArgs = {
-          inherit desktop-zig;
+          inherit desktop-zig editor-zig terminal-zig;
         };
         modules = [
           ./darwin.nix
