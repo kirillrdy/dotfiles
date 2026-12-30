@@ -3,11 +3,11 @@
     "browser-zig": {
       "flake": false,
       "locked": {
-        "lastModified": 1798597652,
-        "narHash": "sha256-9BZYBwtRDxpjKtgNIg3BUPLqsMGme+PtFliBPgwqTfM=",
+        "lastModified": 1798620911,
+        "narHash": "sha256-Cy+14jg4Pf/ic7ib2/pGZm4V5eP+s6SfiTb3WHIP52I=",
         "owner": "kirillrdy",
         "repo": "browser-zig",
-        "rev": "1552bd3fc1b37da505f51fd1bc1db15df79b2da6",
+        "rev": "2bb6361a0b852b9a85021e83d10183e5f7aa3dd4",
         "type": "github"
       },
       "original": {
@@ -39,11 +39,11 @@
     "desktop-zig": {
       "flake": false,
       "locked": {
-        "lastModified": 1798413736,
-        "narHash": "sha256-4OTO0H14avvYcN0jwVczybRBTsk5n1UKCdKWCL2NqSg=",
+        "lastModified": 1798624891,
+        "narHash": "sha256-lLjiJtRuxRW73mxccLV+W8qZhJyT+XH9peFvwPOGkzQ=",
         "owner": "kirillrdy",
         "repo": "desktop-zig",
-        "rev": "6d21afbf292ee5a6f3477bb38e68fd415fc6e1e7",
+        "rev": "7324cb203719ef5482ce2a26cdbb7b44b9dc0d0d",
         "type": "github"
       },
       "original": {
@@ -70,11 +70,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1798602697,
-        "narHash": "sha256-NIXxg0dduByKwiaidY5TtTO8oR69jZLwRXLYEqw8q10=",
+        "lastModified": 1798624450,
+        "narHash": "sha256-GNkjKSMAw6wEP764l9XWpiaNQZtAvpbhF8U37HImw8c=",
         "owner": "nixos",
         "repo": "nixpkgs",
-        "rev": "8f2ceac62a5b4e2af9e77884015849a2048320be",
+        "rev": "20a0b657b846e4d7676f8c7052bdd78b375c6b29",
         "type": "github"
       },
       "original": {
